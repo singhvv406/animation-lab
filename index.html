@@ -1,12 +1,67 @@
 <!DOCTYPE html>
-<html lang="en"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>The Lab · Animation Tracker</title>
-<link rel="stylesheet" href="style.css"></head><body><div class="wrap">
-<div class="hazard"></div>
-<header><h1><small>RESTRICTED ACCESS · BASEMENT LEVEL 3</small>THE LAB</h1><div class="board" id="board"></div></header>
-<div class="mu" id="sync" style="margin:-4px 0 12px">saving on this device only</div>
-<div id="app"></div>
-<div class="rules">Goals: early +7 (before the final day) · on time +5 (by the end of the due day) · late within 7 hours +3 · later −2. Goals are added only after the other incharges accept the work with stars: 2 stars for Script, Scenes and Edit, 1 star (from P) for Storyboard. Each incharge gives one star and can't star their own work. Most goals wears the GOAT crown.</div>
-</div>
-<script src="app.js"></script></body></html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <title>The Lab — Animation Production Control</title>
+  <meta name="description" content="Animation production control tracker and installable PWA with Cloudflare Workers and D1 shared sync." />
+  <meta property="og:title" content="The Lab — Animation Production Control" />
+  <meta property="og:description" content="Animation production control tracker and installable PWA with Cloudflare Workers and D1 shared sync." />
+  <meta name="theme-color" content="#05080a" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="The Lab" />
+  <link rel="manifest" href="./manifest.webmanifest" />
+  <link rel="icon" type="image/svg+xml" href="./icons/icon.svg" />
+  <link rel="apple-touch-icon" href="./icons/apple-touch-icon.png" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Archivo:wght@600;700&family=IBM+Plex+Mono:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="./style.css" />
+</head>
+<body>
+  <div class="hazard-top" aria-hidden="true"></div>
+  <div class="app-shell" id="app-shell">
+    <aside class="sidebar" id="sidebar" aria-label="Mission control navigation">
+      <div class="brand-lockup">
+        <a href="./" class="brand-name" data-action="nav" data-view="dashboard">THE LAB</a>
+        <div class="brand-sub">Animation Production Control</div>
+      </div>
+
+      <nav class="sidebar-nav" id="sidebar-nav" aria-label="Primary sections"></nav>
+
+      <div class="sidebar-crew" id="sidebar-crew"></div>
+    </aside>
+
+    <div class="shell-backdrop" data-action="toggle-mobile-nav" aria-hidden="true"></div>
+
+    <div class="workspace">
+      <header class="topbar">
+        <div class="topbar-left">
+          <button type="button" class="menu-toggle" data-action="toggle-mobile-nav" aria-label="Toggle navigation">☰</button>
+          <h1 class="topbar-title" id="topbar-title">Production Control</h1>
+        </div>
+
+        <button type="button" class="sync-pill sync-syncing" id="sync-indicator" data-action="sync-now" title="Click to refresh shared state">
+          <span class="sync-dot" aria-hidden="true"></span>
+          <span>SYNCING</span>
+        </button>
+
+        <div class="topbar-right">
+          <button type="button" class="btn-ghost-sm" id="topbar-install" data-action="pwa-install" hidden>Install App</button>
+          <button type="button" class="btn-ghost-sm" id="topbar-actor" data-action="open-identity-modal">Select crew</button>
+          <button type="button" class="btn-go-sm" data-action="nav" data-view="projects">+ New project</button>
+        </div>
+      </header>
+
+      <main class="main-view" id="main-view" tabindex="-1"></main>
+    </div>
+  </div>
+
+  <div class="toast-stack" id="toast-stack" aria-live="polite"></div>
+  <div id="modal-root"></div>
+
+  <script type="module" src="./js/app.js"></script>
+</body>
+</html>
