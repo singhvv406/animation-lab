@@ -1,0 +1,5 @@
+{
+  "name": "The Lab",
+  "description": "Animation production control tracker and installable PWA with Cloudflare Workers and D1 shared sync.",
+  "requestFramePermissions": []
+}

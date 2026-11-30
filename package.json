@@ -1,0 +1,17 @@
+{
+  "name": "the-lab-animation-tracker",
+  "version": "2.0.0",
+  "private": true,
+  "type": "module",
+  "description": "The Lab — Animation production control tracker and installable PWA with Cloudflare Workers + D1 shared backend.",
+  "scripts": {
+    "dev": "node server.js",
+    "start": "node server.js",
+    "build": "node scripts/verify.js",
+    "lint": "node scripts/verify.js --lint",
+    "icons": "node scripts/generate-icons.js"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  }
+}

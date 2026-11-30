@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-label="The Lab Icon">
+  <defs>
+    <pattern id="hazard" width="32" height="32" patternUnits="userSpaceOnUse" patternTransform="rotate(-45)">
+      <rect width="16" height="32" fill="#ffb21f"/>
+      <rect x="16" width="16" height="32" fill="#111111"/>
+    </pattern>
+  </defs>
+  <rect width="512" height="512" fill="#05080a"/>
+  <rect x="40" y="40" width="432" height="432" fill="#0b1317" stroke="#1c3038" stroke-width="10"/>
+  <rect x="45" y="45" width="422" height="34" fill="url(#hazard)"/>
+  <path d="M98 134 h64 v12 h-52 v52 h-12 z" fill="#4dff9a"/>
+  <path d="M414 402 h-64 v-12 h52 v-52 h12 z" fill="#4dff9a"/>
+  <path d="M150 176 h46 v160 h106 v44 H150 Z" fill="#4dff9a"/>
+  <rect x="242" y="180" width="128" height="26" fill="#4dff9a"/>
+  <rect x="242" y="224" width="108" height="26" fill="#3dd9ff"/>
+  <rect x="242" y="268" width="90" height="26" fill="#ffb21f"/>
+</svg>
