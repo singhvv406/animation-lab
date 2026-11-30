@@ -67,6 +67,16 @@ export const STATUS_LABELS = ['In progress', 'Mostly done', 'Final'];
 
 export function getApiBaseUrl() {
   try {
+    const params = new URLSearchParams(window.location.search);
+    const paramApi = params.get('api');
+    if (paramApi && /^https?:\/\//i.test(paramApi.trim())) {
+      const clean = paramApi.trim().replace(/\/+$/, '');
+      localStorage.setItem(STORAGE_KEYS.API_URL_OVERRIDE, clean);
+      params.delete('api');
+      const nextUrl = `${window.location.pathname}${params.toString() ? `?${params.toString()}` : ''}${window.location.hash}`;
+      window.history.replaceState({}, '', nextUrl);
+      return clean;
+    }
     const override = localStorage.getItem(STORAGE_KEYS.API_URL_OVERRIDE);
     if (override && override.trim()) {
       return override.trim().replace(/\/+$/, '');
