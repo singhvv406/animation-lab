@@ -3,7 +3,7 @@
  *
  * For GitHub Pages deployment:
  * Set DEFAULT_API_BASE_URL to your deployed Cloudflare Worker URL, e.g.:
- *   export const DEFAULT_API_BASE_URL = 'https://the-lab-api.<your-subdomain>.workers.dev';
+ *   export const DEFAULT_API_BASE_URL = 'https://the-lab-api.singhvv406.workers.dev';
  *
  * Leave empty ('') when running locally on port 3000 or when the frontend and API share an origin.
  */
