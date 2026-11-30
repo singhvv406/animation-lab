@@ -249,17 +249,20 @@ export function findTask(taskId) {
 }
 
 // Optimistic local state updates (immediately applied before backend responds)
-export function optimisticCreateProject({ title, days, start, assignees, clientMutationId }) {
+export function optimisticCreateProject({ id, sectorIds, title, days, start, assignees, clientMutationId }) {
   const nextNo = store.projects.reduce((m, p) => Math.max(m, p.no || 0), 0) + 1;
-  const projectId = `temp_${clientMutationId}`;
+  const projectId = id || makeClientId('prj');
   const lengths = planDurations(days);
   let offset = 0;
   const ts = new Date().toISOString();
+  const resolvedSectorIds = {};
   const sectors = SECTOR_ORDER.map((key, i) => {
     const meta = SECTOR_META[key];
     const who = Array.isArray(assignees?.[key]) && assignees[key].length ? assignees[key] : [...meta.defaultWho];
+    const secId = sectorIds?.[key] || makeClientId('sec');
+    resolvedSectorIds[key] = secId;
     const sec = {
-      id: `temp_sec_${clientMutationId}_${key}`,
+      id: secId,
       projectId,
       k: key,
       n: meta.name,
@@ -294,7 +297,7 @@ export function optimisticCreateProject({ title, days, start, assignees, clientM
     sectors,
   });
   persistCache();
-  return projectId;
+  return { projectId, sectorIds: resolvedSectorIds };
 }
 
 export function optimisticUpdateProject(projectId, patch) {
@@ -322,12 +325,13 @@ export function optimisticSetSectorStatus(sectorId, status) {
   persistCache();
 }
 
-export function optimisticAddTask(sectorId, { dayIndex, title, clientMutationId }) {
+export function optimisticAddTask(sectorId, { id, dayIndex, title, clientMutationId }) {
   const found = findSector(sectorId);
-  if (!found) return;
+  if (!found) return null;
+  const taskId = id || makeClientId('tsk');
   found.sector.todos = found.sector.todos || [];
   found.sector.todos.push({
-    id: `temp_${clientMutationId}`,
+    id: taskId,
     dayIndex,
     t: title,
     d: false,
@@ -339,6 +343,7 @@ export function optimisticAddTask(sectorId, { dayIndex, title, clientMutationId 
   store.openDays[`${sectorId}:${dayIndex}`] = true;
   persistOpenDays();
   persistCache();
+  return taskId;
 }
 
 export function optimisticToggleTask(taskId, completed) {

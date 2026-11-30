@@ -719,11 +719,11 @@ function handleSubmit(event) {
     }
     if (errEl) errEl.textContent = '';
 
-    const clientMutationId = makeClientId('prj');
-    optimisticCreateProject({ title, days, start, clientMutationId });
+    const clientMutationId = makeClientId('mut');
+    const { projectId, sectorIds } = optimisticCreateProject({ title, days, start, clientMutationId });
     store.projectFilter = 'active';
     render('all');
-    dispatchMutation('CREATE_PROJECT', { title, days, start, clientMutationId });
+    dispatchMutation('CREATE_PROJECT', { id: projectId, sectorIds, title, days, start, clientMutationId });
     pushToast(`Started "${title}" (${days} days).`, 'success');
     return;
   }
@@ -737,10 +737,10 @@ function handleSubmit(event) {
     const input = form.elements.title;
     const title = input.value.trim();
     if (!title) return;
-    const clientMutationId = makeClientId('tsk');
-    optimisticAddTask(sectorId, { dayIndex, title, clientMutationId });
+    const clientMutationId = makeClientId('mut');
+    const taskId = optimisticAddTask(sectorId, { dayIndex, title, clientMutationId });
     patchSectorCard(sectorId, dayIndex);
-    dispatchMutation('ADD_TASK', { sectorId, task: { dayIndex, title, clientMutationId } });
+    dispatchMutation('ADD_TASK', { sectorId, task: { id: taskId, dayIndex, title, clientMutationId } });
     return;
   }
 

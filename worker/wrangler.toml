@@ -3,8 +3,8 @@ main = "src/index.js"
 compatibility_date = "2025-02-01"
 
 [vars]
-# Restrict to your GitHub Pages origin in production, e.g. "https://<user>.github.io"
-ALLOWED_ORIGIN = "https://singhvv406.github.io"
+# Comma-separated allowed frontend origins
+ALLOWED_ORIGIN = "https://singhvv406.github.io,http://localhost:3000"
 
 [[d1_databases]]
 binding = "DB"

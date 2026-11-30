@@ -8,7 +8,7 @@
  * Leave empty ('') when running locally on port 3000 or when the frontend and API share an origin.
  */
 
-export const DEFAULT_API_BASE_URL = '';
+export const DEFAULT_API_BASE_URL = 'https://the-lab-api.singhvv406.workers.dev';
 
 export const STORAGE_KEYS = {
   CACHE: 'thelab_cache_v2',
@@ -65,6 +65,15 @@ export const SECTOR_ORDER = ['script', 'storyboard', 'scenes', 'edit'];
 
 export const STATUS_LABELS = ['In progress', 'Mostly done', 'Final'];
 
+function isLocalDevHost() {
+  try {
+    const h = window.location.hostname;
+    return h === 'localhost' || h === '127.0.0.1' || h.endsWith('.run.app');
+  } catch {
+    return false;
+  }
+}
+
 export function getApiBaseUrl() {
   try {
     const params = new URLSearchParams(window.location.search);
@@ -83,6 +92,9 @@ export function getApiBaseUrl() {
     }
   } catch {
     // ignore storage errors
+  }
+  if (isLocalDevHost()) {
+    return '';
   }
   return DEFAULT_API_BASE_URL.replace(/\/+$/, '');
 }

@@ -18,6 +18,13 @@ function makeId(prefix) {
   return `${prefix}_${crypto.randomUUID().replace(/-/g, '').slice(0, 14)}`;
 }
 
+function safeClientId(raw, prefix) {
+  if (typeof raw === 'string' && /^[a-z]{3}_[a-zA-Z0-9_-]{6,32}$/.test(raw)) {
+    return raw;
+  }
+  return makeId(prefix);
+}
+
 function planDurations(days) {
   const lengths = SECTOR_DEFS.map((s) => Math.max(1, Math.floor(days * s.w)));
   lengths[2] += days - lengths.reduce((sum, n) => sum + n, 0);
@@ -57,11 +64,15 @@ function safeJson(str, fallback) {
 function corsHeaders(env, request) {
   const allowed = env.ALLOWED_ORIGIN || '*';
   const reqOrigin = request.headers.get('Origin') || '*';
-  const origin = allowed === '*' ? '*' : (allowed.split(',').map((s) => s.trim()).includes(reqOrigin) ? reqOrigin : allowed.split(',')[0].trim());
+  const allowedList = allowed.split(',').map((s) => s.trim()).filter(Boolean);
+  const origin = allowed === '*' ? '*' : (allowedList.includes(reqOrigin) ? reqOrigin : allowedList[0] || '*');
+  const requestedHeaders = request.headers.get('Access-Control-Request-Headers');
   return {
     'Access-Control-Allow-Origin': origin,
     'Access-Control-Allow-Methods': 'GET, POST, PATCH, DELETE, OPTIONS',
-    'Access-Control-Allow-Headers': 'Content-Type, X-Lab-Actor',
+    'Access-Control-Allow-Headers': requestedHeaders || 'Content-Type, X-Lab-Actor, Accept',
+    'Access-Control-Max-Age': '86400',
+    'Vary': 'Origin',
     'Cache-Control': 'no-store',
   };
 }
@@ -294,7 +305,7 @@ export default {
 
         const maxRow = await db.prepare('SELECT COALESCE(MAX(project_number), 0) AS max_no FROM projects').first();
         const projectNo = (maxRow?.max_no || 0) + 1;
-        const projectId = makeId('prj');
+        const projectId = safeClientId(body.id, 'prj');
         const ts = nowIso();
 
         await db
@@ -311,11 +322,12 @@ export default {
           const customWho = Array.isArray(body.assignees?.[def.k]) && body.assignees[def.k].length > 0
             ? body.assignees[def.k].map((c) => normalizeActor(c))
             : def.who;
+          const sectorId = safeClientId(body.sectorIds?.[def.k], 'sec');
           await db
             .prepare(
               'INSERT INTO sectors (id, project_id, sector_key, name, assignees_json, day_offset, duration_days, status, version, history_json, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?)'
             )
-            .bind(makeId('sec'), projectId, def.k, def.n, JSON.stringify(customWho), offset, lengths[i], '[]', ts)
+            .bind(sectorId, projectId, def.k, def.n, JSON.stringify(customWho), offset, lengths[i], '[]', ts)
             .run();
           offset += lengths[i];
         }
@@ -366,7 +378,13 @@ export default {
         const projectId = decodeURIComponent(projMatch[1]);
         const project = await db.prepare('SELECT * FROM projects WHERE id = ?').bind(projectId).first();
         if (!project) return json({ error: 'Project not found.' }, 404, env, request);
-        await db.prepare('DELETE FROM projects WHERE id = ?').bind(projectId).run();
+        // Explicit cascade delete so D1 never leaves orphan rows regardless of PRAGMA foreign_keys state
+        await db.batch([
+          db.prepare('DELETE FROM approvals WHERE sector_id IN (SELECT id FROM sectors WHERE project_id = ?)').bind(projectId),
+          db.prepare('DELETE FROM tasks WHERE sector_id IN (SELECT id FROM sectors WHERE project_id = ?)').bind(projectId),
+          db.prepare('DELETE FROM sectors WHERE project_id = ?').bind(projectId),
+          db.prepare('DELETE FROM projects WHERE id = ?').bind(projectId),
+        ]);
         await logActivity(db, {
           actor,
           eventType: 'PROJECT_DELETED',
@@ -418,7 +436,7 @@ export default {
           const dup = await db.prepare('SELECT id FROM tasks WHERE client_mutation_id = ?').bind(clientMutationId).first();
           if (dup) return json({ ok: true, taskId: dup.id, duplicate: true, state: await getFullState(db) }, 200, env, request);
         }
-        const taskId = makeId('tsk');
+        const taskId = safeClientId(body.id, 'tsk');
         const ts = nowIso();
         await db
           .prepare(
@@ -754,6 +772,15 @@ export default {
       return json({ error: 'Route not found.' }, 404, env, request);
     } catch (err) {
       console.error('Worker API error:', err);
+      const msg = String(err?.message || '');
+      if (msg.includes('no such table')) {
+        return json(
+          { error: 'Database schema not applied. Run: npx wrangler d1 migrations apply the-lab-db --remote' },
+          500,
+          env,
+          request
+        );
+      }
       return json({ error: 'Internal server error.' }, 500, env, request);
     }
   },

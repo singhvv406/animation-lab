@@ -1,4 +1,4 @@
-const CACHE_NAME = 'the-lab-shell-v2';
+const CACHE_NAME = 'the-lab-shell-v3';
 
 const CORE_ASSETS = [
   './',
@@ -61,21 +61,19 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Same-origin static assets: stale-while-revalidate with network fallback
+  // Same-origin static assets: network-first so GitHub Pages updates apply immediately,
+  // falling back to cache cleanly when offline.
   if (url.origin === self.location.origin) {
     event.respondWith(
-      caches.match(request).then((cached) => {
-        const networkFetch = fetch(request)
-          .then((response) => {
-            if (response && response.ok && response.type === 'basic') {
-              const clone = response.clone();
-              caches.open(CACHE_NAME).then((cache) => cache.put(request, clone));
-            }
-            return response;
-          })
-          .catch(() => cached || caches.match('./index.html'));
-        return cached || networkFetch;
-      })
+      fetch(request)
+        .then((response) => {
+          if (response && response.ok && response.type === 'basic') {
+            const clone = response.clone();
+            caches.open(CACHE_NAME).then((cache) => cache.put(request, clone));
+          }
+          return response;
+        })
+        .catch(() => caches.match(request).then((cached) => cached || caches.match('./index.html')))
     );
   }
 });

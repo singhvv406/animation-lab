@@ -43,6 +43,13 @@ function makeId(prefix) {
   return `${prefix}_${crypto.randomUUID().replace(/-/g, '').slice(0, 14)}`;
 }
 
+function safeClientId(raw, prefix) {
+  if (typeof raw === 'string' && /^[a-z]{3}_[a-zA-Z0-9_-]{6,32}$/.test(raw)) {
+    return raw;
+  }
+  return makeId(prefix);
+}
+
 function planDurations(days) {
   const lengths = SECTOR_DEFS.map((s) => Math.max(1, Math.floor(days * s.w)));
   lengths[2] += days - lengths.reduce((sum, n) => sum + n, 0);
@@ -272,7 +279,7 @@ async function handleApi(req, res, url) {
     }
 
     const projectNo = store.nextProjectNumber++;
-    const projectId = makeId('prj');
+    const projectId = safeClientId(body.id, 'prj');
     const ts = nowIso();
     const lengths = planDurations(days);
     let offset = 0;
@@ -281,7 +288,7 @@ async function handleApi(req, res, url) {
         ? body.assignees[def.k].map((c) => normalizeActor(c))
         : [...def.who];
       const sec = {
-        id: makeId('sec'),
+        id: safeClientId(body.sectorIds?.[def.k], 'sec'),
         projectId,
         k: def.k,
         n: def.n,
@@ -412,7 +419,7 @@ async function handleApi(req, res, url) {
     if (clientMutationId && store.mutationIndex[clientMutationId]) {
       return sendJson(res, 200, { ok: true, taskId: store.mutationIndex[clientMutationId], duplicate: true, state: serializeState() });
     }
-    const taskId = makeId('tsk');
+    const taskId = safeClientId(body.id, 'tsk');
     found.sector.todos.push({
       id: taskId,
       dayIndex,

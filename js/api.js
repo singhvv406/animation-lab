@@ -63,7 +63,7 @@ export const api = {
   updateProject: (id, payload, actor) =>
     request('PATCH', `/api/projects/${encodeURIComponent(id)}`, { body: { ...payload, actor }, actor }),
   deleteProject: (id, actor) =>
-    request('DELETE', `/api/projects/${encodeURIComponent(id)}`, { body: { actor }, actor }),
+    request('DELETE', `/api/projects/${encodeURIComponent(id)}?actor=${encodeURIComponent(actor || 'D')}`, { actor }),
   setSectorStatus: (sectorId, status, actor) =>
     request('PATCH', `/api/sectors/${encodeURIComponent(sectorId)}/status`, { body: { status, actor }, actor }),
   setSectorAssignees: (sectorId, who, actor) =>
@@ -73,7 +73,7 @@ export const api = {
   updateTask: (taskId, payload, actor) =>
     request('PATCH', `/api/tasks/${encodeURIComponent(taskId)}`, { body: { ...payload, actor }, actor }),
   deleteTask: (taskId, actor) =>
-    request('DELETE', `/api/tasks/${encodeURIComponent(taskId)}`, { body: { actor }, actor }),
+    request('DELETE', `/api/tasks/${encodeURIComponent(taskId)}?actor=${encodeURIComponent(actor || 'D')}`, { actor }),
   submitSector: (sectorId, payload, actor) =>
     request('POST', `/api/sectors/${encodeURIComponent(sectorId)}/submit`, { body: { ...payload, actor }, actor }),
   toggleApproval: (sectorId, approver, actor) =>
