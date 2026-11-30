@@ -4,11 +4,12 @@ compatibility_date = "2025-02-01"
 
 [vars]
 # Restrict to your GitHub Pages origin in production, e.g. "https://<user>.github.io"
-ALLOWED_ORIGIN = "*"
+ALLOWED_ORIGIN = "https://singhvv406.github.io"
 
 [[d1_databases]]
 binding = "DB"
 database_name = "the-lab-db"
 # Replace with the database_id output from: npx wrangler d1 create the-lab-db
-database_id = "REPLACE_WITH_YOUR_D1_DATABASE_ID"
+database_id = "f5400350-05f0-4df4-bf12-b356d52932e4"
 migrations_dir = "migrations"
+
