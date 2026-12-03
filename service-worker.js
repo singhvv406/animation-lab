@@ -1,4 +1,4 @@
-const CACHE_NAME = 'the-lab-shell-v3';
+const CACHE_NAME = 'the-lab-shell-v4';
 
 const CORE_ASSETS = [
   './',
@@ -14,6 +14,7 @@ const CORE_ASSETS = [
   './js/utils.js',
   './js/scoring.js',
   './js/deadlines.js',
+  './js/scriptParser.js',
   './js/api.js',
   './js/state.js',
   './js/sync.js',
@@ -21,6 +22,7 @@ const CORE_ASSETS = [
   './js/views/dashboard.js',
   './js/views/projects.js',
   './js/views/projectDetail.js',
+  './js/views/scriptModals.js',
   './js/views/calendar.js',
   './js/views/leaderboard.js',
   './js/views/notifications.js',

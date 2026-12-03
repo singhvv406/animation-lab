@@ -6,33 +6,61 @@ import { setApiBaseUrlOverride } from './config.js';
 import { canShowInstallButton, initPWA, pwaState, triggerInstall } from './pwa.js';
 import { computeLeaderboard, pendingReviewsForActor } from './scoring.js';
 import {
+  countWords,
+  estimateRuntimeLabel,
+  parseScriptBlocks,
+  renderFormattedScriptHtml,
+  renderRawScriptHtml,
+  validateScriptContent,
+  validateScriptFile,
+} from './scriptParser.js';
+import {
+  clearLocalWip,
   emit,
   findProject,
   findSector,
   findTask,
+  getLocalWip,
   getNow,
+  getProjectScriptBundle,
   isViewer,
+  markScriptVersionViewed,
   openProject,
+  optimisticAddScriptNote,
   optimisticAddTask,
   optimisticCreateProject,
   optimisticDeleteProject,
+  optimisticDeleteScriptNote,
   optimisticDeleteTask,
+  optimisticPublishScriptDraft,
   optimisticRejectSector,
   optimisticSetSectorStatus,
   optimisticSubmitSector,
   optimisticToggleApproval,
+  optimisticToggleScriptNote,
   optimisticToggleTask,
   optimisticUpdateProject,
   optimisticWithdrawSector,
   persistOpenDays,
   pushToast,
+  saveLocalWipImmediate,
   setActor,
   setDevMode,
   setView,
   store,
   subscribe,
 } from './state.js';
-import { dispatchMutation, flushQueue, migrateLegacyDataToServer, pullState, startSyncLoop } from './sync.js';
+import {
+  dispatchMutation,
+  flushAllDirtyWips,
+  flushQueue,
+  flushWipToCloud,
+  loadProjectScripts,
+  migrateLegacyDataToServer,
+  pullState,
+  scheduleWipCloudSync,
+  startSyncLoop,
+} from './sync.js';
 import { esc, makeClientId, todayIso } from './utils.js';
 
 import { renderActivity } from './views/activity.js';
@@ -42,6 +70,7 @@ import { renderLeaderboard } from './views/leaderboard.js';
 import { renderNotifications } from './views/notifications.js';
 import { renderProjectDetail, renderSectorCard } from './views/projectDetail.js';
 import { renderProjects } from './views/projects.js';
+import { getEffectiveStudioContent, getStudioSaveStatusMeta, renderScriptModal } from './views/scriptModals.js';
 import { renderSettings } from './views/settings.js';
 
 const $ = (sel) => document.querySelector(sel);
@@ -329,12 +358,252 @@ function renderModals() {
     return;
   }
 
+  if (store.scriptModal) {
+    // Never clobber an actively focused script textarea during background fetches unless a conflict needs resolution
+    const activeEl = document.activeElement;
+    if (
+      store.scriptModal.mode === 'studio' &&
+      activeEl &&
+      (activeEl.id === 'script-editor-textarea' || activeEl.id === 'script-change-note') &&
+      !store.scriptModal.conflictWip
+    ) {
+      renderScriptStatusBar();
+      return;
+    }
+    root.innerHTML = renderScriptModal();
+    return;
+  }
+
   root.innerHTML = '';
+}
+
+function renderScriptStatusBar() {
+  const modal = store.scriptModal;
+  if (!modal || modal.mode !== 'studio') return;
+  const projectId = modal.projectId;
+  const localWip = getLocalWip(projectId);
+  const bundle = getProjectScriptBundle(projectId);
+  const saveMeta = getStudioSaveStatusMeta(localWip, bundle.wip);
+  const statusEl = $('#script-autosave-status');
+  if (statusEl) {
+    statusEl.className = `scr-save-status tone-${saveMeta.tone}`;
+    statusEl.textContent = saveMeta.label;
+  }
+  const textarea = $('#script-editor-textarea');
+  const wordEl = $('#script-word-meta');
+  if (wordEl && textarea) {
+    const wc = countWords(textarea.value);
+    wordEl.textContent = `${wc.toLocaleString()} words · ${estimateRuntimeLabel(wc)} est.`;
+  }
+}
+
+function renderReaderSearchResultsOnly() {
+  const modal = store.scriptModal;
+  if (!modal || modal.mode !== 'reader') return;
+  const bundle = getProjectScriptBundle(modal.projectId);
+  const localWip = getLocalWip(modal.projectId);
+  let text = '';
+  if (modal.selectedDraftId === 'wip') {
+    text = localWip?.content || bundle.wip?.content || '';
+  } else {
+    const draft = bundle.drafts.find((d) => d.id === modal.selectedDraftId) || bundle.drafts[0];
+    text = draft ? draft.content : localWip?.content || bundle.wip?.content || '';
+  }
+  const query = modal.searchQuery || '';
+  const rendered =
+    modal.readerFormat === 'raw'
+      ? renderRawScriptHtml(text, { query, escFn: esc })
+      : renderFormattedScriptHtml(parseScriptBlocks(text), { query, escFn: esc });
+  const sheet = $('#script-reader-sheet');
+  if (sheet) sheet.innerHTML = rendered.html;
+  const countEl = $('#script-search-count');
+  if (countEl) {
+    countEl.textContent = query.trim() ? `${rendered.matchCount} match${rendered.matchCount === 1 ? '' : 'es'}` : '';
+  }
+}
+
+function getActiveReaderScript() {
+  const modal = store.scriptModal;
+  if (!modal) return null;
+  const bundle = getProjectScriptBundle(modal.projectId);
+  const localWip = getLocalWip(modal.projectId);
+  if (modal.selectedDraftId === 'wip') {
+    const content = localWip?.content || bundle.wip?.content || '';
+    return content ? { content, label: 'working' } : null;
+  }
+  const draft = bundle.drafts.find((d) => d.id === modal.selectedDraftId) || bundle.drafts[0];
+  if (draft) return { content: draft.content, label: `draft-v${draft.version}` };
+  const fallback = localWip?.content || bundle.wip?.content || '';
+  return fallback ? { content: fallback, label: 'working' } : null;
+}
+
+function openScriptStudioModal(projectId, tab = 'write') {
+  if (!projectId) return;
+  if (isViewer()) {
+    pushToast('Switch out of Viewer mode to write or upload scripts.', 'warn');
+    return;
+  }
+  const bundle = getProjectScriptBundle(projectId);
+  const localWip = getLocalWip(projectId);
+  store.scriptModal = {
+    mode: 'studio',
+    projectId,
+    tab,
+    selectedDraftId: bundle.drafts?.[0]?.id || null,
+    readerFormat: 'formatted',
+    readerSize: 'm',
+    searchQuery: '',
+    mobilePane: 'script',
+    loading: false,
+    error: null,
+    conflictWip: null,
+    recoveredNotice: localWip?.dirty && localWip?.content?.trim() ? 'Auto-saved working edits loaded from this device.' : null,
+  };
+  renderModals();
+  if (tab === 'write') {
+    requestAnimationFrame(() => {
+      const ta = $('#script-editor-textarea');
+      if (ta) {
+        ta.focus();
+        if (typeof localWip?.cursorPos === 'number') {
+          const pos = Math.min(localWip.cursorPos, ta.value.length);
+          ta.setSelectionRange(pos, pos);
+        }
+      }
+    });
+  }
+  loadProjectScripts(projectId);
+}
+
+function openScriptReaderModal(projectId, selectedDraftId = null) {
+  if (!projectId) return;
+  const project = findProject(projectId);
+  const scriptSec = project?.sectors?.find((s) => s.k === 'script');
+  if (scriptSec?.scriptMeta?.latestVersion) {
+    markScriptVersionViewed(projectId, scriptSec.scriptMeta.latestVersion);
+  }
+  const bundle = getProjectScriptBundle(projectId);
+  const localWip = getLocalWip(projectId);
+  const initialDraftId =
+    selectedDraftId ||
+    bundle.drafts?.[0]?.id ||
+    (localWip?.content?.trim() || bundle.wip?.content?.trim() ? 'wip' : null);
+
+  store.scriptModal = {
+    mode: 'reader',
+    projectId,
+    tab: 'write',
+    selectedDraftId: initialDraftId,
+    readerFormat: store.scriptModal?.readerFormat || 'formatted',
+    readerSize: store.scriptModal?.readerSize || 'm',
+    searchQuery: '',
+    mobilePane: 'script',
+    loading: bundle.drafts.length === 0,
+    error: null,
+    conflictWip: null,
+    recoveredNotice: null,
+  };
+  renderMainView();
+  renderModals();
+  loadProjectScripts(projectId);
+}
+
+function closeScriptModal() {
+  if (!store.scriptModal) return;
+  const projectId = store.scriptModal.projectId;
+  store.scriptModal = null;
+  flushWipToCloud(projectId, { keepalive: true });
+  render('all');
+}
+
+async function handleScriptFileUpload(file) {
+  const modal = store.scriptModal;
+  if (!modal || isViewer()) return;
+  const check = validateScriptFile(file);
+  if (!check.ok) {
+    modal.error = check.error;
+    renderModals();
+    pushToast(check.error, 'error');
+    return;
+  }
+  try {
+    const rawText = await file.text();
+    const contentCheck = validateScriptContent(rawText);
+    if (!contentCheck.ok) {
+      modal.error = contentCheck.error;
+      renderModals();
+      pushToast(contentCheck.error, 'error');
+      return;
+    }
+    const bundle = getProjectScriptBundle(modal.projectId);
+    const baseVersion = bundle.drafts?.[0]?.version || 0;
+    saveLocalWipImmediate(modal.projectId, {
+      content: rawText,
+      sourceFilename: file.name,
+      cursorPos: 0,
+      baseVersion,
+      updatedBy: store.actor && store.actor !== 'VIEWER' ? store.actor : 'D',
+      dirty: true,
+      saveState: navigator.onLine ? 'saving' : 'offline',
+    });
+    modal.tab = 'write';
+    modal.error = null;
+    modal.conflictWip = null;
+    modal.recoveredNotice = `Loaded "${file.name}" into Script Studio — review & click Publish Draft when ready.`;
+    renderModals();
+    flushWipToCloud(modal.projectId);
+    pushToast(`Loaded ${file.name} (auto-saved).`, 'success');
+  } catch {
+    modal.error = 'Could not read that file. Please try another plain text file.';
+    renderModals();
+  }
+}
+
+function insertScriptSnippet(snippetType) {
+  const modal = store.scriptModal;
+  const ta = $('#script-editor-textarea');
+  if (!modal || !ta || isViewer()) return;
+
+  const snippets = {
+    scene: '\nSCENE 1 — LOCATION\n',
+    character: '\nCHARACTER: ',
+    beat: '\n(beat)\n',
+    sfx: '\n[SFX: ]\n',
+    cam: '\n[CAM: ]\n',
+  };
+  const insert = snippets[snippetType] || '';
+  if (!insert) return;
+
+  const start = ta.selectionStart ?? ta.value.length;
+  const end = ta.selectionEnd ?? ta.value.length;
+  const prefix = start === 0 && insert.startsWith('\n') ? insert.slice(1) : insert;
+  const nextVal = ta.value.slice(0, start) + prefix + ta.value.slice(end);
+  ta.value = nextVal;
+  const caretOffset = snippetType === 'sfx' || snippetType === 'cam' ? prefix.length - 2 : prefix.length;
+  const nextCaret = start + caretOffset;
+  ta.focus();
+  ta.setSelectionRange(nextCaret, nextCaret);
+
+  const bundle = getProjectScriptBundle(modal.projectId);
+  saveLocalWipImmediate(modal.projectId, {
+    content: nextVal,
+    cursorPos: nextCaret,
+    baseVersion: bundle.drafts?.[0]?.version || 0,
+    updatedBy: store.actor && store.actor !== 'VIEWER' ? store.actor : 'D',
+    dirty: true,
+    saveState: navigator.onLine ? 'saving' : 'offline',
+  });
+  renderScriptStatusBar();
+  scheduleWipCloudSync(modal.projectId);
 }
 
 function render(scope = 'all') {
   if (scope === 'sync') {
     renderSyncBadge();
+    return;
+  }
+  if (scope === 'script-status') {
+    renderScriptStatusBar();
     return;
   }
   if (scope === 'pwa') {
@@ -379,6 +648,7 @@ function handleClick(event) {
       break;
 
     case 'select-actor':
+      flushAllDirtyWips({ keepalive: true });
       setActor(btn.dataset.actor);
       pushToast(
         btn.dataset.actor === 'VIEWER'
@@ -687,6 +957,212 @@ function handleClick(event) {
       if (toast?.action?.onClick) toast.action.onClick();
       break;
     }
+
+    // ---- Script Studio & Formatted Reader Actions ----
+    case 'open-script-studio': {
+      const projectId = btn.dataset.projectId || store.scriptModal?.projectId;
+      const tab = btn.dataset.tab || 'write';
+      openScriptStudioModal(projectId, tab);
+      break;
+    }
+
+    case 'open-script-reader': {
+      const projectId = btn.dataset.projectId || store.scriptModal?.projectId;
+      if (store.scriptModal?.mode === 'studio') {
+        flushWipToCloud(projectId, { keepalive: true });
+      }
+      openScriptReaderModal(projectId, btn.dataset.draftId || null);
+      break;
+    }
+
+    case 'close-script-modal':
+      closeScriptModal();
+      break;
+
+    case 'dismiss-script-notice':
+      if (store.scriptModal) {
+        store.scriptModal.recoveredNotice = null;
+        renderModals();
+      }
+      break;
+
+    case 'script-studio-tab':
+      if (store.scriptModal) {
+        if (store.scriptModal.tab === 'write') {
+          flushWipToCloud(store.scriptModal.projectId);
+        }
+        store.scriptModal.tab = btn.dataset.tab || 'write';
+        store.scriptModal.error = null;
+        renderModals();
+      }
+      break;
+
+    case 'script-insert-snippet':
+      insertScriptSnippet(btn.dataset.snippet);
+      break;
+
+    case 'script-clear-source':
+      if (store.scriptModal) {
+        saveLocalWipImmediate(store.scriptModal.projectId, { sourceFilename: null, dirty: true });
+        renderModals();
+        scheduleWipCloudSync(store.scriptModal.projectId);
+      }
+      break;
+
+    case 'script-resolve-conflict': {
+      const modal = store.scriptModal;
+      if (!modal || !modal.conflictWip) break;
+      const choice = btn.dataset.choice;
+      if (choice === 'cloud') {
+        const c = modal.conflictWip;
+        saveLocalWipImmediate(modal.projectId, {
+          content: c.content,
+          changeNote: c.changeNote || '',
+          sourceFilename: c.sourceFilename || null,
+          baseVersion: c.baseVersion || 0,
+          updatedBy: c.updatedBy,
+          updatedAt: c.updatedAt,
+          cloudSavedAt: c.updatedAt,
+          dirty: false,
+          saveState: 'saved',
+        });
+        modal.conflictWip = null;
+        modal.recoveredNotice = `Loaded ${c.updatedBy}'s cloud edits.`;
+        renderModals();
+      } else {
+        modal.conflictWip = null;
+        modal.recoveredNotice = 'Kept your local edits and syncing them to cloud.';
+        renderModals();
+        flushWipToCloud(modal.projectId);
+      }
+      break;
+    }
+
+    case 'script-discard-wip': {
+      const projectId = btn.dataset.projectId || store.scriptModal?.projectId;
+      if (!projectId || isViewer()) break;
+      store.confirmModal = {
+        title: 'Discard unpublished working edits?',
+        message: 'This clears the auto-saved working copy on this device and in the shared database. Published drafts are not affected.',
+        confirmLabel: 'Discard edits',
+        danger: true,
+        onConfirm: () => {
+          clearLocalWip(projectId);
+          const bundle = getProjectScriptBundle(projectId);
+          store.scriptBundles[projectId] = { ...bundle, wip: null };
+          if (store.scriptModal?.projectId === projectId) {
+            store.scriptModal.conflictWip = null;
+            store.scriptModal.recoveredNotice = null;
+            store.scriptModal.error = null;
+          }
+          render('all');
+          dispatchMutation('DELETE_SCRIPT_WIP', { projectId });
+          pushToast('Working script edits discarded.', 'info');
+        },
+      };
+      renderModals();
+      break;
+    }
+
+    case 'script-select-draft':
+      if (store.scriptModal) {
+        store.scriptModal.selectedDraftId = btn.dataset.draftId;
+        const bundle = getProjectScriptBundle(store.scriptModal.projectId);
+        const found = bundle.drafts.find((d) => d.id === btn.dataset.draftId);
+        if (found) markScriptVersionViewed(store.scriptModal.projectId, found.version);
+        renderModals();
+      }
+      break;
+
+    case 'script-reader-format':
+      if (store.scriptModal) {
+        store.scriptModal.readerFormat = btn.dataset.format === 'raw' ? 'raw' : 'formatted';
+        renderModals();
+      }
+      break;
+
+    case 'script-reader-size':
+      if (store.scriptModal) {
+        const s = btn.dataset.size;
+        store.scriptModal.readerSize = ['s', 'm', 'l'].includes(s) ? s : 'm';
+        renderModals();
+      }
+      break;
+
+    case 'script-mobile-pane':
+      if (store.scriptModal) {
+        store.scriptModal.mobilePane = btn.dataset.pane === 'rail' ? 'rail' : 'script';
+        renderModals();
+      }
+      break;
+
+    case 'script-jump-scene': {
+      const sceneId = btn.dataset.sceneId;
+      const sheet = $('#script-reader-sheet');
+      const target = sceneId && sheet ? sheet.querySelector(`#${CSS.escape(sceneId)}`) : null;
+      if (target) {
+        target.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        target.classList.add('scr-scene-flash');
+        setTimeout(() => target.classList.remove('scr-scene-flash'), 900);
+      }
+      break;
+    }
+
+    case 'script-copy': {
+      const active = getActiveReaderScript();
+      if (!active) break;
+      if (navigator.clipboard?.writeText) {
+        navigator.clipboard
+          .writeText(active.content)
+          .then(() => pushToast('Script copied to clipboard.', 'success'))
+          .catch(() => pushToast('Could not access clipboard.', 'warn'));
+      } else {
+        pushToast('Clipboard API unavailable in this browser.', 'warn');
+      }
+      break;
+    }
+
+    case 'script-download': {
+      const active = getActiveReaderScript();
+      const proj = findProject(store.scriptModal?.projectId);
+      if (!active || !proj) break;
+      const slug = proj.title
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, '-')
+        .replace(/^-+|-+$/g, '')
+        .slice(0, 40) || 'script';
+      const blob = new Blob([active.content], { type: 'text/plain;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `${slug}-${active.label}.txt`;
+      a.click();
+      URL.revokeObjectURL(url);
+      pushToast(`Downloaded ${slug}-${active.label}.txt`, 'success');
+      break;
+    }
+
+    case 'toggle-script-note': {
+      if (isViewer()) break;
+      const projectId = btn.dataset.projectId;
+      const noteId = btn.dataset.noteId;
+      const resolved = btn.dataset.resolved === '1';
+      optimisticToggleScriptNote(projectId, noteId, resolved);
+      renderModals();
+      dispatchMutation('TOGGLE_SCRIPT_NOTE', { projectId, noteId, resolved });
+      break;
+    }
+
+    case 'delete-script-note': {
+      if (isViewer()) break;
+      const projectId = btn.dataset.projectId;
+      const noteId = btn.dataset.noteId;
+      optimisticDeleteScriptNote(projectId, noteId);
+      renderModals();
+      dispatchMutation('DELETE_SCRIPT_NOTE', { projectId, noteId });
+      pushToast('Review note removed.', 'info');
+      break;
+    }
   }
 }
 
@@ -768,6 +1244,79 @@ function handleSubmit(event) {
     setApiBaseUrlOverride(url);
     pushToast(url ? `API endpoint set to ${url}` : 'Using same-origin API endpoint.', 'success');
     pullState(true);
+    return;
+  }
+
+  // Publish Script Draft form inside Script Studio
+  if (form.id === 'publish-script-form') {
+    event.preventDefault();
+    if (isViewer()) return;
+    const projectId = form.dataset.projectId || store.scriptModal?.projectId;
+    if (!projectId) return;
+    const ta = $('#script-editor-textarea');
+    const working = getEffectiveStudioContent(projectId);
+    const content = ta ? ta.value : working.content;
+    const changeNote = form.elements.changeNote ? form.elements.changeNote.value.trim() : working.changeNote;
+    const check = validateScriptContent(content);
+    if (!check.ok) {
+      if (store.scriptModal) store.scriptModal.error = check.error;
+      const errEl = $('#script-studio-error');
+      if (errEl) errEl.textContent = check.error;
+      if (ta) ta.focus();
+      return;
+    }
+    const draftId = makeClientId('scr');
+    const wordCount = countWords(content);
+    const sourceFilename = working.sourceFilename || null;
+    const draft = optimisticPublishScriptDraft(projectId, {
+      id: draftId,
+      content,
+      changeNote,
+      sourceFilename,
+      wordCount,
+    });
+    // Transition cleanly to Reader Modal displaying the newly published formatted draft
+    store.scriptModal = {
+      mode: 'reader',
+      projectId,
+      tab: 'write',
+      selectedDraftId: draft.id,
+      readerFormat: 'formatted',
+      readerSize: store.scriptModal?.readerSize || 'm',
+      searchQuery: '',
+      mobilePane: 'script',
+      loading: false,
+      error: null,
+      conflictWip: null,
+      recoveredNotice: null,
+    };
+    render('all');
+    dispatchMutation('PUBLISH_SCRIPT', {
+      projectId,
+      draft: { id: draftId, content, changeNote, sourceFilename },
+    });
+    pushToast(`Published Script Draft ${draft.version} (${wordCount.toLocaleString()} words).`, 'success');
+    return;
+  }
+
+  // Add Review Note form inside Script Reader
+  if (form.id === 'script-note-form') {
+    event.preventDefault();
+    if (isViewer()) return;
+    const projectId = form.dataset.projectId;
+    const draftId = form.dataset.draftId;
+    const body = form.elements.body.value.trim();
+    const sceneRef = form.elements.sceneRef ? form.elements.sceneRef.value.trim() : '';
+    if (!body) return;
+    const noteId = makeClientId('snt');
+    optimisticAddScriptNote(projectId, draftId, { id: noteId, body, sceneRef });
+    renderModals();
+    dispatchMutation('ADD_SCRIPT_NOTE', {
+      projectId,
+      draftId,
+      note: { id: noteId, body, sceneRef },
+    });
+    pushToast('Review note added.', 'success');
   }
 }
 
@@ -783,6 +1332,42 @@ function handleInput(event) {
       nextInput.focus();
       nextInput.setSelectionRange(pos, pos);
     }
+    return;
+  }
+
+  // Tier-1 Instant Crash-Proof Auto-Save on EVERY keystroke in Script Studio
+  if (target.id === 'script-editor-textarea' && store.scriptModal?.projectId) {
+    const projectId = store.scriptModal.projectId;
+    const bundle = getProjectScriptBundle(projectId);
+    saveLocalWipImmediate(projectId, {
+      content: target.value,
+      cursorPos: target.selectionStart ?? target.value.length,
+      baseVersion: bundle.drafts?.[0]?.version || 0,
+      updatedBy: store.actor && store.actor !== 'VIEWER' ? store.actor : 'D',
+      dirty: true,
+      saveState: navigator.onLine ? 'saving' : 'offline',
+    });
+    const errEl = $('#script-studio-error');
+    if (errEl && errEl.textContent) errEl.textContent = '';
+    renderScriptStatusBar();
+    scheduleWipCloudSync(projectId);
+    return;
+  }
+
+  if (target.id === 'script-change-note' && store.scriptModal?.projectId) {
+    const projectId = store.scriptModal.projectId;
+    saveLocalWipImmediate(projectId, {
+      changeNote: target.value,
+      updatedBy: store.actor && store.actor !== 'VIEWER' ? store.actor : 'D',
+      dirty: true,
+    });
+    scheduleWipCloudSync(projectId);
+    return;
+  }
+
+  if (target.id === 'script-reader-search' && store.scriptModal?.mode === 'reader') {
+    store.scriptModal.searchQuery = target.value;
+    renderReaderSearchResultsOnly();
   }
 }
 
@@ -791,10 +1376,16 @@ function handleChange(event) {
   if (target.id === 'activity-actor-filter') {
     store.activityActorFilter = target.value;
     renderMainView();
+    return;
   }
   if (target.id === 'dev-sim-clock') {
     store.simClock = target.value;
     renderMainView();
+    return;
+  }
+  if (target.id === 'script-file-input' && target.files && target.files[0]) {
+    handleScriptFileUpload(target.files[0]);
+    target.value = '';
   }
 }
 
@@ -805,6 +1396,27 @@ function boot() {
   document.addEventListener('input', handleInput);
   document.addEventListener('change', handleChange);
 
+  // Drag-and-drop support for Script Studio file upload zone
+  document.addEventListener('dragover', (e) => {
+    const zone = e.target.closest?.('#script-dropzone');
+    if (zone) {
+      e.preventDefault();
+      zone.classList.add('is-dragover');
+    }
+  });
+  document.addEventListener('dragleave', (e) => {
+    const zone = e.target.closest?.('#script-dropzone');
+    if (zone) zone.classList.remove('is-dragover');
+  });
+  document.addEventListener('drop', (e) => {
+    const zone = e.target.closest?.('#script-dropzone');
+    if (!zone) return;
+    e.preventDefault();
+    zone.classList.remove('is-dragover');
+    const file = e.dataTransfer?.files?.[0];
+    if (file) handleScriptFileUpload(file);
+  });
+
   // Escape closes modals / mobile drawer
   document.addEventListener('keydown', (e) => {
     if (e.key === 'Escape') {
@@ -812,6 +1424,8 @@ function boot() {
         store.confirmModal = null;
         store.iosInstallModal = false;
         renderModals();
+      } else if (store.scriptModal) {
+        closeScriptModal();
       } else if (store.mobileNavOpen) {
         store.mobileNavOpen = false;
         renderSidebar();

@@ -6,7 +6,8 @@
 import { SECTOR_META, STATUS_LABELS } from '../config.js';
 import { getDeadlineState } from '../deadlines.js';
 import { getApprovalProgress, isSectorAccepted, projectPercent } from '../scoring.js';
-import { findProject, getNow, isViewer, store } from '../state.js';
+import { countWords, estimateRuntimeLabel } from '../scriptParser.js';
+import { findProject, getLocalWip, getNow, hasUnseenScriptUpdate, isViewer, store } from '../state.js';
 import {
   dateFromStartOffset,
   esc,
@@ -252,6 +253,68 @@ export function renderSectorCard(project, sector, nowDate) {
       </div>`
     : '';
 
+  // Script Vault strip inside Script Lab sector
+  let scriptVaultHtml = '';
+  if (sector.k === 'script') {
+    const sm = sector.scriptMeta || null;
+    const localWip = getLocalWip(project.id);
+    const hasLocalWip = Boolean(localWip && localWip.content && localWip.content.trim());
+    const hasCloudWip = Boolean(sm && sm.hasWip);
+    const hasDrafts = Boolean(sm && sm.draftCount > 0);
+    const unseen = hasUnseenScriptUpdate(project.id, sm);
+    const wipWords = hasLocalWip ? countWords(localWip.content) : sm?.wipWordCount || 0;
+    const wipBy = hasLocalWip ? localWip.updatedBy : sm?.wipUpdatedBy;
+    const openNotes = sm?.openNotesCount || 0;
+    const latestBy = sm?.uploadedBy || 'Crew';
+    const latestTime = sm?.uploadedAt ? fmtRelativeTime(sm.uploadedAt, nowDate.getTime()) : '';
+
+    const statusLine = hasDrafts
+      ? `<div class="sv-meta">
+          <strong>Draft ${sm.latestVersion}</strong>
+          <span class="muted">by ${esc(latestBy)}${latestTime ? ` · ${esc(latestTime)}` : ''} · ${sm.wordCount.toLocaleString()} words (${esc(estimateRuntimeLabel(sm.wordCount))})${openNotes ? ` · ${openNotes} open note${openNotes === 1 ? '' : 's'}` : ''}</span>
+        </div>
+        ${sm.changeNote ? `<div class="sv-note muted">"${esc(sm.changeNote)}"</div>` : ''}`
+      : `<div class="sv-meta">
+          <strong>Script Vault</strong>
+          <span class="muted">No published draft yet — write live with crash-proof auto-save or upload a .txt file.</span>
+        </div>`;
+
+    const wipCue =
+      hasLocalWip || hasCloudWip
+        ? `<div class="sv-wip-cue">
+            <span class="sv-dot" aria-hidden="true"></span>
+            <span>Auto-saved working edits (${wipWords.toLocaleString()} words${wipBy ? ` · ${esc(wipBy)}` : ''})</span>
+          </div>`
+        : '';
+
+    scriptVaultHtml = `
+      <div class="script-vault ${unseen ? 'has-update' : ''}" data-testid="script-vault">
+        <div class="sv-top">
+          <div class="sv-info">
+            <div class="sv-kicker-row">
+              <span class="sv-kicker">SCRIPT VAULT</span>
+              ${unseen ? `<span class="sv-updated">Updated</span>` : ''}
+            </div>
+            ${statusLine}
+            ${wipCue}
+          </div>
+          <div class="sv-actions">
+            ${
+              hasDrafts || hasCloudWip || hasLocalWip
+                ? `<button type="button" class="btn-go-sm" data-action="open-script-reader" data-project-id="${esc(project.id)}">Read Script${hasDrafts ? ` (v${sm.latestVersion})` : ''}</button>`
+                : ''
+            }
+            ${
+              readonly
+                ? ''
+                : `<button type="button" class="${hasDrafts ? 'btn-ghost-sm' : 'btn-go-sm'}" data-action="open-script-studio" data-project-id="${esc(project.id)}" data-tab="write">${hasLocalWip || hasCloudWip ? 'Resume Writing' : hasDrafts ? 'Write / Edit' : 'Write Script'}</button>
+                   <button type="button" class="btn-ghost-sm" data-action="open-script-studio" data-project-id="${esc(project.id)}" data-tab="upload">Upload .txt</button>`
+            }
+          </div>
+        </div>
+      </div>`;
+  }
+
   return `
     <section class="panel sector-card state-${sector.status} ${accepted ? 'state-accepted' : ''}" data-sector-id="${esc(sector.id)}" data-sector-key="${esc(sector.k)}">
       <div class="sector-head">
@@ -289,6 +352,7 @@ export function renderSectorCard(project, sector, nowDate) {
       </div>
 
       ${assigneeRow}
+      ${scriptVaultHtml}
 
       <div class="timeline-wrap" aria-label="Daily production timeline">
         ${timelineHtml}

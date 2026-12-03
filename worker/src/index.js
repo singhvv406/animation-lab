@@ -61,6 +61,11 @@ function safeJson(str, fallback) {
   }
 }
 
+function countWords(text) {
+  const clean = String(text || '').trim();
+  return clean ? clean.split(/\s+/).length : 0;
+}
+
 function corsHeaders(env, request) {
   const allowed = env.ALLOWED_ORIGIN || '*';
   const reqOrigin = request.headers.get('Origin') || '*';
@@ -69,7 +74,7 @@ function corsHeaders(env, request) {
   const requestedHeaders = request.headers.get('Access-Control-Request-Headers');
   return {
     'Access-Control-Allow-Origin': origin,
-    'Access-Control-Allow-Methods': 'GET, POST, PATCH, DELETE, OPTIONS',
+    'Access-Control-Allow-Methods': 'GET, POST, PUT, PATCH, DELETE, OPTIONS',
     'Access-Control-Allow-Headers': requestedHeaders || 'Content-Type, X-Lab-Actor, Accept',
     'Access-Control-Max-Age': '86400',
     'Vary': 'Origin',
@@ -105,6 +110,64 @@ async function logActivity(db, { projectId = null, sectorKey = null, actor, even
     .run();
 }
 
+async function getProjectScriptsBundle(db, projectId) {
+  const [wipRow, draftsRes, notesRes] = await Promise.all([
+    db
+      .prepare('SELECT project_id, sector_id, content, change_note, source_filename, word_count, base_version, updated_by, updated_at FROM script_wip WHERE project_id = ?')
+      .bind(projectId)
+      .first(),
+    db
+      .prepare('SELECT id, project_id, sector_id, version_number, content, source_filename, change_note, word_count, uploaded_by, created_at FROM script_drafts WHERE project_id = ? ORDER BY version_number DESC')
+      .bind(projectId)
+      .all(),
+    db
+      .prepare('SELECT id, draft_id, project_id, author_code, scene_ref, body, resolved, resolved_by, created_at FROM script_notes WHERE project_id = ? ORDER BY created_at ASC')
+      .bind(projectId)
+      .all(),
+  ]);
+
+  const wip = wipRow
+    ? {
+        projectId: wipRow.project_id,
+        sectorId: wipRow.sector_id,
+        content: wipRow.content || '',
+        changeNote: wipRow.change_note || '',
+        sourceFilename: wipRow.source_filename || null,
+        wordCount: wipRow.word_count || 0,
+        baseVersion: wipRow.base_version || 0,
+        updatedBy: wipRow.updated_by,
+        updatedAt: wipRow.updated_at,
+      }
+    : null;
+
+  const drafts = (draftsRes.results || []).map((d) => ({
+    id: d.id,
+    projectId: d.project_id,
+    sectorId: d.sector_id,
+    version: d.version_number,
+    content: d.content,
+    sourceFilename: d.source_filename || null,
+    changeNote: d.change_note || '',
+    wordCount: d.word_count || countWords(d.content),
+    uploadedBy: d.uploaded_by,
+    createdAt: d.created_at,
+  }));
+
+  const notes = (notesRes.results || []).map((n) => ({
+    id: n.id,
+    draftId: n.draft_id,
+    projectId: n.project_id,
+    author: n.author_code,
+    sceneRef: n.scene_ref || '',
+    body: n.body,
+    resolved: Boolean(n.resolved),
+    resolvedBy: n.resolved_by || null,
+    createdAt: n.created_at,
+  }));
+
+  return { wip, drafts, notes };
+}
+
 async function getFullState(db) {
   const [membersRes, projectsRes, sectorsRes, tasksRes, approvalsRes, activityRes] = await Promise.all([
     db.prepare('SELECT code, display_name, role_label, is_core, active, created_at FROM members ORDER BY is_core DESC, created_at ASC').all(),
@@ -114,6 +177,66 @@ async function getFullState(db) {
     db.prepare('SELECT id, sector_id, version, approver_code, created_at FROM approvals ORDER BY created_at ASC').all(),
     db.prepare('SELECT id, project_id, sector_key, actor_code, event_type, summary, points_delta, created_at FROM activity ORDER BY created_at DESC LIMIT 200').all(),
   ]);
+
+  // Compact script metadata (gracefully skipped if migration 0002 is not yet applied)
+  const scriptMetaByProject = new Map();
+  try {
+    const [draftMetaRes, wipMetaRes, noteMetaRes] = await Promise.all([
+      db.prepare('SELECT project_id, version_number, source_filename, change_note, word_count, uploaded_by, created_at FROM script_drafts ORDER BY version_number DESC').all(),
+      db.prepare('SELECT project_id, word_count, updated_by, updated_at, length(trim(content)) AS trimmed_len FROM script_wip').all(),
+      db.prepare('SELECT project_id, COUNT(*) AS open_count FROM script_notes WHERE resolved = 0 GROUP BY project_id').all(),
+    ]);
+
+    const ensureMeta = (pid) => {
+      if (!scriptMetaByProject.has(pid)) {
+        scriptMetaByProject.set(pid, {
+          draftCount: 0,
+          latestVersion: 0,
+          uploadedBy: null,
+          uploadedAt: null,
+          changeNote: '',
+          sourceFilename: null,
+          wordCount: 0,
+          openNotesCount: 0,
+          hasWip: false,
+          wipWordCount: 0,
+          wipUpdatedBy: null,
+          wipUpdatedAt: null,
+        });
+      }
+      return scriptMetaByProject.get(pid);
+    };
+
+    for (const row of draftMetaRes.results || []) {
+      const m = ensureMeta(row.project_id);
+      m.draftCount++;
+      if (row.version_number > m.latestVersion) {
+        m.latestVersion = row.version_number;
+        m.uploadedBy = row.uploaded_by;
+        m.uploadedAt = row.created_at;
+        m.changeNote = row.change_note || '';
+        m.sourceFilename = row.source_filename || null;
+        m.wordCount = row.word_count || 0;
+      }
+    }
+
+    for (const row of wipMetaRes.results || []) {
+      if ((row.trimmed_len || 0) > 0) {
+        const m = ensureMeta(row.project_id);
+        m.hasWip = true;
+        m.wipWordCount = row.word_count || 0;
+        m.wipUpdatedBy = row.updated_by;
+        m.wipUpdatedAt = row.updated_at;
+      }
+    }
+
+    for (const row of noteMetaRes.results || []) {
+      const m = ensureMeta(row.project_id);
+      m.openNotesCount = row.open_count || 0;
+    }
+  } catch {
+    // Migration 0002 not yet applied on remote D1; keep existing app running cleanly
+  }
 
   const tasksBySector = new Map();
   for (const row of tasksRes.results || []) {
@@ -162,6 +285,7 @@ async function getFullState(db) {
       aw: safeJson(row.awarded_json, null),
       history: safeJson(row.history_json, []),
       todos: tasksBySector.get(row.id) || [],
+      ...(row.sector_key === 'script' ? { scriptMeta: scriptMetaByProject.get(row.project_id) || null } : {}),
     });
   }
 
@@ -378,6 +502,16 @@ export default {
         const projectId = decodeURIComponent(projMatch[1]);
         const project = await db.prepare('SELECT * FROM projects WHERE id = ?').bind(projectId).first();
         if (!project) return json({ error: 'Project not found.' }, 404, env, request);
+        // Clean up script tables first if migration 0002 is applied
+        try {
+          await db.batch([
+            db.prepare('DELETE FROM script_notes WHERE project_id = ?').bind(projectId),
+            db.prepare('DELETE FROM script_drafts WHERE project_id = ?').bind(projectId),
+            db.prepare('DELETE FROM script_wip WHERE project_id = ?').bind(projectId),
+          ]);
+        } catch {
+          // ignore if migration 0002 not yet applied
+        }
         // Explicit cascade delete so D1 never leaves orphan rows regardless of PRAGMA foreign_keys state
         await db.batch([
           db.prepare('DELETE FROM approvals WHERE sector_id IN (SELECT id FROM sectors WHERE project_id = ?)').bind(projectId),
@@ -767,6 +901,205 @@ export default {
           });
         }
         return json({ ok: true, imported, state: await getFullState(db) }, 200, env, request);
+      }
+
+      // GET /api/projects/:id/scripts — Fetch WIP, all immutable drafts, and review notes
+      const projScriptsMatch = pathname.match(/^\/api\/projects\/([^/]+)\/scripts$/);
+      if (projScriptsMatch && request.method === 'GET') {
+        const projectId = decodeURIComponent(projScriptsMatch[1]);
+        const project = await db.prepare('SELECT id FROM projects WHERE id = ?').bind(projectId).first();
+        if (!project) return json({ error: 'Project not found.' }, 404, env, request);
+        const bundle = await getProjectScriptsBundle(db, projectId);
+        return json({ ok: true, projectId, ...bundle, serverTime: nowIso() }, 200, env, request);
+      }
+
+      // POST /api/projects/:id/scripts — Publish an immutable script draft revision
+      if (projScriptsMatch && request.method === 'POST') {
+        const projectId = decodeURIComponent(projScriptsMatch[1]);
+        const project = await db.prepare('SELECT id, project_number, title FROM projects WHERE id = ?').bind(projectId).first();
+        if (!project) return json({ error: 'Project not found.' }, 404, env, request);
+        const scriptSector = await db
+          .prepare("SELECT id FROM sectors WHERE project_id = ? AND sector_key = 'script'")
+          .bind(projectId)
+          .first();
+        if (!scriptSector) return json({ error: 'Script sector not found.' }, 404, env, request);
+
+        const content = String(body.content || '').replace(/\r\n/g, '\n');
+        const changeNote = String(body.changeNote || '').trim().slice(0, 160);
+        const sourceFilename = body.sourceFilename ? String(body.sourceFilename).trim().slice(0, 120) : null;
+        const clientMutationId = body.clientMutationId ? String(body.clientMutationId).slice(0, 80) : null;
+
+        if (!content.trim()) {
+          return json({ error: 'Script text cannot be empty.' }, 400, env, request);
+        }
+        if (content.length > 150000) {
+          return json({ error: 'Script exceeds 150,000 character limit.' }, 400, env, request);
+        }
+
+        if (clientMutationId) {
+          const dup = await db.prepare('SELECT id, version_number FROM script_drafts WHERE client_mutation_id = ?').bind(clientMutationId).first();
+          if (dup) {
+            const bundle = await getProjectScriptsBundle(db, projectId);
+            return json({ ok: true, draftId: dup.id, duplicate: true, ...bundle, state: await getFullState(db) }, 200, env, request);
+          }
+        }
+
+        const maxVerRow = await db
+          .prepare('SELECT COALESCE(MAX(version_number), 0) AS max_ver FROM script_drafts WHERE project_id = ?')
+          .bind(projectId)
+          .first();
+        const nextVer = (maxVerRow?.max_ver || 0) + 1;
+        const draftId = safeClientId(body.id, 'scr');
+        const words = countWords(content);
+        const ts = nowIso();
+
+        await db
+          .prepare(
+            'INSERT INTO script_drafts (id, project_id, sector_id, version_number, content, source_filename, change_note, word_count, uploaded_by, client_mutation_id, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
+          )
+          .bind(draftId, projectId, scriptSector.id, nextVer, content, sourceFilename, changeNote, words, actor, clientMutationId, ts)
+          .run();
+
+        // Clear working draft after publishing snapshot
+        await db.prepare('DELETE FROM script_wip WHERE project_id = ?').bind(projectId).run();
+
+        await logActivity(db, {
+          projectId,
+          sectorKey: 'script',
+          actor,
+          eventType: 'SCRIPT_UPLOADED',
+          summary: `${actor} published Script Draft ${nextVer} for Project ${project.project_number} (${words} words)${changeNote ? ` — "${changeNote}"` : ''}`,
+        });
+
+        const bundle = await getProjectScriptsBundle(db, projectId);
+        return json({ ok: true, draftId, version: nextVer, ...bundle, state: await getFullState(db) }, 201, env, request);
+      }
+
+      // PUT / DELETE /api/projects/:id/script-wip — Crash-proof cloud auto-save working draft
+      const wipMatch = pathname.match(/^\/api\/projects\/([^/]+)\/script-wip$/);
+      if (wipMatch && (request.method === 'PUT' || request.method === 'POST')) {
+        const projectId = decodeURIComponent(wipMatch[1]);
+        const scriptSector = await db
+          .prepare("SELECT id FROM sectors WHERE project_id = ? AND sector_key = 'script'")
+          .bind(projectId)
+          .first();
+        if (!scriptSector) return json({ error: 'Project or Script sector not found.' }, 404, env, request);
+
+        const content = String(body.content ?? '').replace(/\r\n/g, '\n');
+        const changeNote = String(body.changeNote || '').trim().slice(0, 160);
+        const sourceFilename = body.sourceFilename ? String(body.sourceFilename).trim().slice(0, 120) : null;
+        const baseVersion = Math.max(0, parseInt(body.baseVersion, 10) || 0);
+        if (content.length > 150000) {
+          return json({ error: 'Working draft exceeds 150,000 character limit.' }, 400, env, request);
+        }
+
+        const words = countWords(content);
+        const ts = nowIso();
+        await db
+          .prepare(
+            `INSERT INTO script_wip (project_id, sector_id, content, change_note, source_filename, word_count, base_version, updated_by, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+             ON CONFLICT(project_id) DO UPDATE SET
+               content = excluded.content,
+               change_note = excluded.change_note,
+               source_filename = excluded.source_filename,
+               word_count = excluded.word_count,
+               base_version = excluded.base_version,
+               updated_by = excluded.updated_by,
+               updated_at = excluded.updated_at`
+          )
+          .bind(projectId, scriptSector.id, content, changeNote, sourceFilename, words, baseVersion, actor, ts)
+          .run();
+
+        const wip = {
+          projectId,
+          sectorId: scriptSector.id,
+          content,
+          changeNote,
+          sourceFilename,
+          wordCount: words,
+          baseVersion,
+          updatedBy: actor,
+          updatedAt: ts,
+        };
+        return json({ ok: true, wip, serverTime: ts }, 200, env, request);
+      }
+
+      if (wipMatch && request.method === 'DELETE') {
+        const projectId = decodeURIComponent(wipMatch[1]);
+        await db.prepare('DELETE FROM script_wip WHERE project_id = ?').bind(projectId).run();
+        return json({ ok: true, wip: null, state: await getFullState(db) }, 200, env, request);
+      }
+
+      // POST /api/scripts/:draftId/notes — Add a peer review note on a specific script draft
+      const draftNotesMatch = pathname.match(/^\/api\/scripts\/([^/]+)\/notes$/);
+      if (draftNotesMatch && request.method === 'POST') {
+        const draftId = decodeURIComponent(draftNotesMatch[1]);
+        const draft = await db
+          .prepare('SELECT id, project_id, version_number FROM script_drafts WHERE id = ?')
+          .bind(draftId)
+          .first();
+        if (!draft) return json({ error: 'Script draft not found.' }, 404, env, request);
+
+        const noteBody = String(body.body || '').trim();
+        const sceneRef = String(body.sceneRef || '').trim().slice(0, 40);
+        const clientMutationId = body.clientMutationId ? String(body.clientMutationId).slice(0, 80) : null;
+        if (!noteBody || noteBody.length > 500) {
+          return json({ error: 'Review note must be between 1 and 500 characters.' }, 400, env, request);
+        }
+
+        if (clientMutationId) {
+          const dup = await db.prepare('SELECT id FROM script_notes WHERE client_mutation_id = ?').bind(clientMutationId).first();
+          if (dup) {
+            const bundle = await getProjectScriptsBundle(db, draft.project_id);
+            return json({ ok: true, noteId: dup.id, duplicate: true, ...bundle, state: await getFullState(db) }, 200, env, request);
+          }
+        }
+
+        const noteId = safeClientId(body.id, 'snt');
+        const ts = nowIso();
+        await db
+          .prepare(
+            'INSERT INTO script_notes (id, draft_id, project_id, author_code, scene_ref, body, resolved, client_mutation_id, created_at) VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?)'
+          )
+          .bind(noteId, draftId, draft.project_id, actor, sceneRef, noteBody, clientMutationId, ts)
+          .run();
+
+        await logActivity(db, {
+          projectId: draft.project_id,
+          sectorKey: 'script',
+          actor,
+          eventType: 'SCRIPT_NOTE_ADDED',
+          summary: `${actor} left a review note on Script Draft ${draft.version_number}${sceneRef ? ` (${sceneRef})` : ''}`,
+        });
+
+        const bundle = await getProjectScriptsBundle(db, draft.project_id);
+        return json({ ok: true, noteId, ...bundle, state: await getFullState(db) }, 201, env, request);
+      }
+
+      // PATCH / DELETE /api/script-notes/:noteId
+      const noteMatch = pathname.match(/^\/api\/script-notes\/([^/]+)$/);
+      if (noteMatch && request.method === 'PATCH') {
+        const noteId = decodeURIComponent(noteMatch[1]);
+        const note = await db.prepare('SELECT id, project_id, resolved FROM script_notes WHERE id = ?').bind(noteId).first();
+        if (!note) return json({ error: 'Review note not found.' }, 404, env, request);
+        const resolved = body.resolved !== undefined ? (body.resolved ? 1 : 0) : (note.resolved ? 0 : 1);
+        const resolvedBy = resolved ? actor : null;
+        await db
+          .prepare('UPDATE script_notes SET resolved = ?, resolved_by = ? WHERE id = ?')
+          .bind(resolved, resolvedBy, noteId)
+          .run();
+        const bundle = await getProjectScriptsBundle(db, note.project_id);
+        return json({ ok: true, ...bundle, state: await getFullState(db) }, 200, env, request);
+      }
+
+      if (noteMatch && request.method === 'DELETE') {
+        const noteId = decodeURIComponent(noteMatch[1]);
+        const note = await db.prepare('SELECT id, project_id FROM script_notes WHERE id = ?').bind(noteId).first();
+        if (!note) return json({ ok: true, state: await getFullState(db) }, 200, env, request);
+        await db.prepare('DELETE FROM script_notes WHERE id = ?').bind(noteId).run();
+        const bundle = await getProjectScriptsBundle(db, note.project_id);
+        return json({ ok: true, ...bundle, state: await getFullState(db) }, 200, env, request);
       }
 
       return json({ error: 'Route not found.' }, 404, env, request);

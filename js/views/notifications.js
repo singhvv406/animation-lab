@@ -38,6 +38,11 @@ export function renderNotifications() {
         </div>
         <div class="notif-actions">
           ${
+            sector.k === 'script' && (sector.scriptMeta?.draftCount > 0 || sector.scriptMeta?.hasWip)
+              ? `<button type="button" class="btn-go-sm" data-action="open-script-reader" data-project-id="${esc(project.id)}">Read &amp; Review${sector.scriptMeta?.latestVersion ? ` (v${sector.scriptMeta.latestVersion})` : ''}</button>`
+              : ''
+          }
+          ${
             actionable && !readonly
               ? `<button type="button" class="btn-star" data-action="toggle-star" data-sector-id="${esc(sector.id)}" data-approver="${esc(store.actor)}">★ Approve as ${esc(store.actor)}</button>
                  <button type="button" class="btn-ghost-sm" data-action="reject-sector" data-sector-id="${esc(sector.id)}">Request changes</button>`

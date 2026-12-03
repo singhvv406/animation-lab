@@ -7,6 +7,7 @@ import { esc, fmtRelativeTime, fmtTimeShort, formatPts } from '../utils.js';
 
 const CATEGORIES = [
   { id: 'ALL', label: 'All events' },
+  { id: 'SCRIPTS', label: 'Scripts' },
   { id: 'GOALS', label: 'Goals & stars' },
   { id: 'SUBMISSIONS', label: 'Submissions' },
   { id: 'TASKS', label: 'Tasks' },
@@ -15,6 +16,7 @@ const CATEGORIES = [
 
 function matchesCategory(eventType, cat) {
   if (cat === 'ALL') return true;
+  if (cat === 'SCRIPTS') return ['SCRIPT_UPLOADED', 'SCRIPT_NOTE_ADDED'].includes(eventType);
   if (cat === 'GOALS') return ['GOAL_AWARDED', 'SECTOR_STARRED'].includes(eventType);
   if (cat === 'SUBMISSIONS') return ['SECTOR_SUBMITTED', 'SECTOR_REJECTED', 'SECTOR_WITHDRAWN'].includes(eventType);
   if (cat === 'TASKS') return eventType === 'TASK_COMPLETED';

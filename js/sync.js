@@ -6,10 +6,14 @@
 import { api, ApiError } from './api.js';
 import { POLL_INTERVAL_MS } from './config.js';
 import {
+  applyProjectScriptsBundle,
   applyServerState,
   emit,
+  getLocalWip,
+  markLocalWipSynced,
   persistQueue,
   pushToast,
+  saveLocalWipImmediate,
   store,
 } from './state.js';
 import { makeClientId } from './utils.js';
@@ -17,6 +21,8 @@ import { makeClientId } from './utils.js';
 let pollTimer = null;
 let flushing = false;
 let inFlightRequests = 0;
+const wipTimers = new Map();
+const wipInFlight = new Set();
 
 function isTypingInTextInput() {
   const el = document.activeElement;
@@ -59,6 +65,16 @@ async function executeMutation(op) {
       return api.rejectSector(payload.sectorId, payload.note, actor);
     case 'WITHDRAW_SECTOR':
       return api.withdrawSector(payload.sectorId, actor);
+    case 'PUBLISH_SCRIPT':
+      return api.publishScriptDraft(payload.projectId, payload.draft, actor);
+    case 'DELETE_SCRIPT_WIP':
+      return api.deleteScriptWip(payload.projectId, actor);
+    case 'ADD_SCRIPT_NOTE':
+      return api.addScriptNote(payload.draftId, payload.note, actor);
+    case 'TOGGLE_SCRIPT_NOTE':
+      return api.toggleScriptNote(payload.noteId, payload.resolved, actor);
+    case 'DELETE_SCRIPT_NOTE':
+      return api.deleteScriptNote(payload.noteId, actor);
     default:
       throw new Error(`Unknown mutation type: ${type}`);
   }
@@ -97,6 +113,9 @@ export async function dispatchMutation(type, payload) {
     const res = await executeMutation(op);
     if (res?.state) {
       applyServerState(res.state);
+    }
+    if (res?.bundle && payload?.projectId) {
+      applyProjectScriptsBundle(payload.projectId, res.bundle);
     }
     store.syncStatus = 'live';
     store.syncError = null;
@@ -157,6 +176,9 @@ export async function flushQueue() {
         syncedCount++;
         if (res?.state) {
           applyServerState(res.state);
+        }
+        if (res?.bundle && nextOp.payload?.projectId) {
+          applyProjectScriptsBundle(nextOp.payload.projectId, res.bundle);
         }
       } catch (err) {
         if (err instanceof ApiError && err.isNetwork) {
@@ -240,6 +262,149 @@ export async function migrateLegacyDataToServer() {
   }
 }
 
+export async function loadProjectScripts(projectId) {
+  if (!projectId) return null;
+  if (store.scriptModal?.projectId === projectId) {
+    store.scriptModal.loading = true;
+    store.scriptModal.error = null;
+    emit('modal');
+  }
+  try {
+    const bundle = await api.getProjectScripts(projectId);
+    applyProjectScriptsBundle(projectId, bundle);
+
+    const local = getLocalWip(projectId);
+    const cloud = bundle.wip;
+
+    if (local && local.dirty && local.content && local.content.trim()) {
+      // Check for concurrent teammate cloud edit newer than our local edit
+      if (
+        cloud &&
+        cloud.content &&
+        cloud.content.trim() &&
+        cloud.content !== local.content &&
+        cloud.updatedBy &&
+        local.updatedBy &&
+        cloud.updatedBy !== local.updatedBy &&
+        new Date(cloud.updatedAt).getTime() > new Date(local.updatedAt).getTime()
+      ) {
+        if (store.scriptModal?.projectId === projectId) {
+          store.scriptModal.conflictWip = cloud;
+        }
+      } else {
+        // Local crash buffer is authoritative — flush it cleanly to cloud
+        if (store.scriptModal?.projectId === projectId && !store.scriptModal.recoveredNotice) {
+          store.scriptModal.recoveredNotice = 'Recovered your unsynced edits from this device.';
+        }
+        flushWipToCloud(projectId);
+      }
+    } else if (cloud && cloud.content && cloud.content.trim()) {
+      // Hydrate local working copy from cloud WIP
+      saveLocalWipImmediate(projectId, {
+        content: cloud.content,
+        changeNote: cloud.changeNote || '',
+        sourceFilename: cloud.sourceFilename || null,
+        baseVersion: cloud.baseVersion || 0,
+        updatedBy: cloud.updatedBy || 'D',
+        updatedAt: cloud.updatedAt || new Date().toISOString(),
+        cloudSavedAt: cloud.updatedAt || new Date().toISOString(),
+        dirty: false,
+        saveState: 'saved',
+      });
+    }
+
+    if (store.scriptModal?.projectId === projectId) {
+      store.scriptModal.loading = false;
+      if (store.scriptModal.mode === 'reader' && !store.scriptModal.selectedDraftId) {
+        store.scriptModal.selectedDraftId = bundle.drafts?.[0]?.id || (cloud?.content ? 'wip' : null);
+      }
+      emit('modal');
+    }
+    return bundle;
+  } catch (err) {
+    if (store.scriptModal?.projectId === projectId) {
+      store.scriptModal.loading = false;
+      store.scriptModal.error = err.message || 'Working from cached scripts (offline).';
+      emit('modal');
+    }
+    return null;
+  }
+}
+
+export function scheduleWipCloudSync(projectId, delayMs = 2000) {
+  if (!projectId) return;
+  if (wipTimers.has(projectId)) {
+    clearTimeout(wipTimers.get(projectId));
+  }
+  const timer = setTimeout(() => {
+    wipTimers.delete(projectId);
+    flushWipToCloud(projectId);
+  }, delayMs);
+  wipTimers.set(projectId, timer);
+}
+
+export async function flushWipToCloud(projectId, { keepalive = false } = {}) {
+  if (!projectId) return false;
+  if (wipTimers.has(projectId)) {
+    clearTimeout(wipTimers.get(projectId));
+    wipTimers.delete(projectId);
+  }
+  const local = getLocalWip(projectId);
+  if (!local || !local.dirty) return true;
+  if (!local.content || !local.content.trim()) return true;
+
+  if (!navigator.onLine) {
+    saveLocalWipImmediate(projectId, { saveState: 'offline' });
+    emit('script-status');
+    return false;
+  }
+  if (wipInFlight.has(projectId) && !keepalive) return false;
+
+  wipInFlight.add(projectId);
+  saveLocalWipImmediate(projectId, { saveState: 'saving' });
+  emit('script-status');
+
+  const actor = store.actor && store.actor !== 'VIEWER' ? store.actor : local.updatedBy || 'D';
+  try {
+    const res = await api.saveScriptWip(
+      projectId,
+      {
+        content: local.content,
+        changeNote: local.changeNote || '',
+        sourceFilename: local.sourceFilename || null,
+        baseVersion: local.baseVersion || 0,
+      },
+      actor,
+      { keepalive }
+    );
+    if (res?.wip) {
+      markLocalWipSynced(projectId, res.wip);
+      // Update scriptBundles wip without clobbering modal textarea
+      const existingBundle = store.scriptBundles[projectId];
+      if (existingBundle) {
+        applyProjectScriptsBundle(projectId, { ...existingBundle, wip: res.wip });
+      }
+    }
+    emit('script-status');
+    return true;
+  } catch (err) {
+    const isOffline = err instanceof ApiError && err.isNetwork;
+    saveLocalWipImmediate(projectId, { saveState: isOffline ? 'offline' : 'error' });
+    emit('script-status');
+    return false;
+  } finally {
+    wipInFlight.delete(projectId);
+  }
+}
+
+export function flushAllDirtyWips({ keepalive = false } = {}) {
+  for (const [projectId, entry] of Object.entries(store.localWipMap || {})) {
+    if (entry && entry.dirty && entry.content && entry.content.trim()) {
+      flushWipToCloud(projectId, { keepalive });
+    }
+  }
+}
+
 export function startSyncLoop() {
   if (pollTimer) clearInterval(pollTimer);
   pullState(true);
@@ -252,18 +417,26 @@ export function startSyncLoop() {
 
   window.addEventListener('online', () => {
     pushToast('Connection restored — syncing shared data.', 'info');
+    flushAllDirtyWips({ keepalive: false });
     flushQueue().then(() => pullState(true));
   });
 
   window.addEventListener('offline', () => {
     store.syncStatus = 'offline';
     emit('sync');
+    emit('script-status');
     pushToast('You are offline — changes will save locally and sync automatically.', 'warn');
   });
 
   document.addEventListener('visibilitychange', () => {
-    if (!document.hidden) {
+    if (document.hidden) {
+      flushAllDirtyWips({ keepalive: true });
+    } else {
       pullState(false);
     }
+  });
+
+  window.addEventListener('pagehide', () => {
+    flushAllDirtyWips({ keepalive: true });
   });
 }

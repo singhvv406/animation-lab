@@ -99,10 +99,16 @@ export const store = {
   // Legacy localStorage detector
   legacyData: detectLegacyData(),
 
-  // In-app confirmation modal & toast
+  // In-app confirmation modal, script modal & toast
   confirmModal: null, // { title, message, confirmLabel, danger, onConfirm }
   iosInstallModal: false,
+  scriptModal: null, // { mode: 'studio'|'reader', projectId, tab, selectedDraftId, readerFormat, readerSize, searchQuery, mobilePane, loading, error, conflictWip, recoveredNotice }
   toasts: [],
+
+  // Script bundles cache, crash-proof local WIP buffer (keyed by projectId, independent of actor/login), and viewed draft map
+  scriptBundles: safeReadJson(STORAGE_KEYS.SCRIPT_CACHE, {}),
+  localWipMap: safeReadJson(STORAGE_KEYS.SCRIPT_WIP, {}),
+  viewedScriptVersions: safeReadJson(STORAGE_KEYS.SCRIPT_VIEWED, {}),
 };
 
 const listeners = new Set();
@@ -134,6 +140,18 @@ export function persistQueue() {
 
 export function persistOpenDays() {
   safeWriteJson(STORAGE_KEYS.OPEN_DAYS, store.openDays);
+}
+
+export function persistScriptBundles() {
+  safeWriteJson(STORAGE_KEYS.SCRIPT_CACHE, store.scriptBundles);
+}
+
+export function persistLocalWipMap() {
+  safeWriteJson(STORAGE_KEYS.SCRIPT_WIP, store.localWipMap);
+}
+
+export function persistViewedScriptVersions() {
+  safeWriteJson(STORAGE_KEYS.SCRIPT_VIEWED, store.viewedScriptVersions);
 }
 
 export function getNow() {
@@ -315,6 +333,19 @@ export function optimisticDeleteProject(projectId) {
     store.activeProjectId = null;
     store.view = 'projects';
   }
+  if (store.scriptModal?.projectId === projectId) {
+    store.scriptModal = null;
+  }
+  delete store.scriptBundles[projectId];
+  delete store.localWipMap[projectId];
+  for (const k of Object.keys(store.viewedScriptVersions)) {
+    if (k === projectId || k.endsWith(`:${projectId}`)) {
+      delete store.viewedScriptVersions[k];
+    }
+  }
+  persistScriptBundles();
+  persistLocalWipMap();
+  persistViewedScriptVersions();
   persistCache();
 }
 
@@ -434,4 +465,192 @@ export function optimisticWithdrawSector(sectorId) {
 
 export function refreshLegacyDetector() {
   store.legacyData = detectLegacyData();
+}
+
+// =========================================================================
+// Script Studio, Crash-Proof Local WIP Buffer & Draft Revision Helpers
+// =========================================================================
+
+export function getProjectScriptBundle(projectId) {
+  return store.scriptBundles[projectId] || { projectId, wip: null, drafts: [], notes: [] };
+}
+
+export function getLocalWip(projectId) {
+  return store.localWipMap[projectId] || null;
+}
+
+/**
+ * Tier-1 Crash-Proof Auto-Save: writes synchronously to localStorage on EVERY keystroke.
+ * Keyed solely by projectId so accidental logout, identity switch, reload, or power cut never loses text.
+ */
+export function saveLocalWipImmediate(projectId, patch) {
+  const existing = store.localWipMap[projectId] || {
+    content: '',
+    changeNote: '',
+    sourceFilename: null,
+    cursorPos: 0,
+    updatedBy: store.actor && store.actor !== 'VIEWER' ? store.actor : 'D',
+    updatedAt: new Date().toISOString(),
+    baseVersion: 0,
+    dirty: false,
+    saveState: 'saved',
+  };
+  const next = {
+    ...existing,
+    ...patch,
+    updatedAt: patch.updatedAt || new Date().toISOString(),
+  };
+  store.localWipMap[projectId] = next;
+  persistLocalWipMap();
+  return next;
+}
+
+export function markLocalWipSynced(projectId, serverWip) {
+  const existing = store.localWipMap[projectId];
+  if (!existing) return;
+  // Only mark clean if user hasn't typed more characters while the network request was in flight
+  if (serverWip && existing.content === serverWip.content && (existing.changeNote || '') === (serverWip.changeNote || '')) {
+    store.localWipMap[projectId] = {
+      ...existing,
+      dirty: false,
+      saveState: 'saved',
+      cloudSavedAt: serverWip.updatedAt || new Date().toISOString(),
+      updatedBy: serverWip.updatedBy || existing.updatedBy,
+    };
+    persistLocalWipMap();
+  }
+}
+
+export function clearLocalWip(projectId) {
+  delete store.localWipMap[projectId];
+  persistLocalWipMap();
+}
+
+export function markScriptVersionViewed(projectId, version) {
+  const num = Number(version) || 0;
+  if (num <= 0) return;
+  const key = `${store.actor || 'ANON'}:${projectId}`;
+  if ((store.viewedScriptVersions[key] || 0) < num) {
+    store.viewedScriptVersions[key] = num;
+    persistViewedScriptVersions();
+  }
+}
+
+export function hasUnseenScriptUpdate(projectId, scriptMeta) {
+  if (!scriptMeta || !scriptMeta.latestVersion) return false;
+  const key = `${store.actor || 'ANON'}:${projectId}`;
+  const seen = store.viewedScriptVersions[key] || 0;
+  if (seen >= scriptMeta.latestVersion) return false;
+  // Don't show "Updated" cue to the teammate who just uploaded it themselves
+  const uploader = scriptMeta.uploadedBy || scriptMeta.latestBy;
+  if (store.actor && uploader === store.actor) return false;
+  return true;
+}
+
+export function applyProjectScriptsBundle(projectId, bundle) {
+  if (!projectId || !bundle) return;
+  store.scriptBundles[projectId] = {
+    projectId,
+    wip: bundle.wip || null,
+    drafts: Array.isArray(bundle.drafts) ? bundle.drafts : [],
+    notes: Array.isArray(bundle.notes) ? bundle.notes : [],
+    fetchedAt: new Date().toISOString(),
+  };
+  persistScriptBundles();
+
+  // Keep scriptMeta on the project's script sector fresh immediately (matching server.js & worker/src/index.js)
+  const proj = findProject(projectId);
+  const scriptSec = proj?.sectors?.find((s) => s.k === 'script');
+  if (scriptSec) {
+    const drafts = store.scriptBundles[projectId].drafts;
+    const latest = drafts[0] || null;
+    const openNotesCount = store.scriptBundles[projectId].notes.filter((n) => !n.resolved).length;
+    const wip = store.scriptBundles[projectId].wip;
+    const hasWip = Boolean(wip && wip.content && wip.content.trim());
+    scriptSec.scriptMeta = {
+      draftCount: drafts.length,
+      latestVersion: latest?.version || 0,
+      uploadedBy: latest?.uploadedBy || null,
+      uploadedAt: latest?.createdAt || null,
+      changeNote: latest?.changeNote || '',
+      sourceFilename: latest?.sourceFilename || null,
+      wordCount: latest?.wordCount || 0,
+      openNotesCount,
+      hasWip,
+      wipWordCount: hasWip ? wip.wordCount || 0 : 0,
+      wipUpdatedBy: hasWip ? wip.updatedBy || null : null,
+      wipUpdatedAt: hasWip ? wip.updatedAt || null : null,
+    };
+    persistCache();
+  }
+}
+
+export function optimisticPublishScriptDraft(projectId, { id, content, changeNote, sourceFilename, wordCount }) {
+  const bundle = getProjectScriptBundle(projectId);
+  const nextVer = bundle.drafts.reduce((m, d) => Math.max(m, d.version || 0), 0) + 1;
+  const now = new Date().toISOString();
+  const draft = {
+    id: id || makeClientId('scr'),
+    projectId,
+    version: nextVer,
+    content,
+    wordCount,
+    changeNote: changeNote || '',
+    sourceFilename: sourceFilename || null,
+    uploadedBy: store.actor || 'D',
+    createdAt: now,
+  };
+  const nextBundle = {
+    ...bundle,
+    wip: null,
+    drafts: [draft, ...bundle.drafts],
+  };
+  applyProjectScriptsBundle(projectId, nextBundle);
+  clearLocalWip(projectId);
+  markScriptVersionViewed(projectId, nextVer);
+  return draft;
+}
+
+export function optimisticAddScriptNote(projectId, draftId, { id, body, sceneRef }) {
+  const bundle = getProjectScriptBundle(projectId);
+  const note = {
+    id: id || makeClientId('snt'),
+    draftId,
+    projectId,
+    author: store.actor || 'D',
+    sceneRef: sceneRef || '',
+    body,
+    resolved: false,
+    resolvedBy: null,
+    resolvedAt: null,
+    createdAt: new Date().toISOString(),
+  };
+  applyProjectScriptsBundle(projectId, {
+    ...bundle,
+    notes: [...bundle.notes, note],
+  });
+  return note;
+}
+
+export function optimisticToggleScriptNote(projectId, noteId, resolved) {
+  const bundle = getProjectScriptBundle(projectId);
+  const nextNotes = bundle.notes.map((n) =>
+    n.id === noteId
+      ? {
+          ...n,
+          resolved: Boolean(resolved),
+          resolvedBy: resolved ? store.actor || 'D' : null,
+          resolvedAt: resolved ? new Date().toISOString() : null,
+        }
+      : n
+  );
+  applyProjectScriptsBundle(projectId, { ...bundle, notes: nextNotes });
+}
+
+export function optimisticDeleteScriptNote(projectId, noteId) {
+  const bundle = getProjectScriptBundle(projectId);
+  applyProjectScriptsBundle(projectId, {
+    ...bundle,
+    notes: bundle.notes.filter((n) => n.id !== noteId),
+  });
 }

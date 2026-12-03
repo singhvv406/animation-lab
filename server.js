@@ -87,6 +87,11 @@ function normalizeActor(raw) {
   return clean || 'D';
 }
 
+function countWords(text) {
+  const clean = String(text || '').trim();
+  return clean ? clean.split(/\s+/).length : 0;
+}
+
 function createInitialStore() {
   const ts = nowIso();
   return {
@@ -98,6 +103,9 @@ function createInitialStore() {
     ],
     projects: [],
     activity: [],
+    scriptWip: {},
+    scriptDrafts: [],
+    scriptNotes: [],
     mutationIndex: {},
   };
 }
@@ -108,6 +116,9 @@ function loadStore() {
       const parsed = JSON.parse(fs.readFileSync(DATA_FILE, 'utf8'));
       if (parsed && Array.isArray(parsed.projects) && Array.isArray(parsed.members)) {
         parsed.activity = Array.isArray(parsed.activity) ? parsed.activity : [];
+        parsed.scriptWip = parsed.scriptWip && typeof parsed.scriptWip === 'object' ? parsed.scriptWip : {};
+        parsed.scriptDrafts = Array.isArray(parsed.scriptDrafts) ? parsed.scriptDrafts : [];
+        parsed.scriptNotes = Array.isArray(parsed.scriptNotes) ? parsed.scriptNotes : [];
         parsed.mutationIndex = parsed.mutationIndex || {};
         parsed.nextProjectNumber = parsed.nextProjectNumber || (parsed.projects.reduce((m, p) => Math.max(m, p.no || 0), 0) + 1);
         return parsed;
@@ -164,12 +175,56 @@ function findTask(taskId) {
   return null;
 }
 
+function getProjectScriptMeta(projectId) {
+  const drafts = store.scriptDrafts
+    .filter((d) => d.projectId === projectId)
+    .sort((a, b) => b.version - a.version);
+  const latest = drafts[0] || null;
+  const wip = store.scriptWip[projectId] || null;
+  const hasWip = Boolean(wip && String(wip.content || '').trim().length > 0);
+  const openNotesCount = store.scriptNotes.filter((n) => n.projectId === projectId && !n.resolved).length;
+  if (!latest && !hasWip && openNotesCount === 0) return null;
+  return {
+    draftCount: drafts.length,
+    latestVersion: latest ? latest.version : 0,
+    uploadedBy: latest ? latest.uploadedBy : null,
+    uploadedAt: latest ? latest.createdAt : null,
+    changeNote: latest ? latest.changeNote : '',
+    sourceFilename: latest ? latest.sourceFilename : null,
+    wordCount: latest ? latest.wordCount : 0,
+    openNotesCount,
+    hasWip,
+    wipWordCount: hasWip ? wip.wordCount : 0,
+    wipUpdatedBy: hasWip ? wip.updatedBy : null,
+    wipUpdatedAt: hasWip ? wip.updatedAt : null,
+  };
+}
+
+function getProjectScriptsBundle(projectId) {
+  const wip = store.scriptWip[projectId] || null;
+  const drafts = store.scriptDrafts
+    .filter((d) => d.projectId === projectId)
+    .sort((a, b) => b.version - a.version);
+  const notes = store.scriptNotes
+    .filter((n) => n.projectId === projectId)
+    .sort((a, b) => String(a.createdAt).localeCompare(String(b.createdAt)));
+  return { wip, drafts, notes };
+}
+
 function serializeState() {
+  const projects = [...store.projects]
+    .sort((a, b) => b.no - a.no)
+    .map((p) => ({
+      ...p,
+      sectors: (p.sectors || []).map((s) =>
+        s.k === 'script' ? { ...s, scriptMeta: getProjectScriptMeta(p.id) } : s
+      ),
+    }));
   return {
     serverTime: nowIso(),
     mode: 'local',
     members: store.members,
-    projects: [...store.projects].sort((a, b) => b.no - a.no),
+    projects,
     activity: store.activity.slice(0, 200),
   };
 }
@@ -179,8 +234,8 @@ function sendJson(res, status, data) {
   res.writeHead(status, {
     'Content-Type': 'application/json; charset=utf-8',
     'Access-Control-Allow-Origin': '*',
-    'Access-Control-Allow-Methods': 'GET, POST, PATCH, DELETE, OPTIONS',
-    'Access-Control-Allow-Headers': 'Content-Type, X-Lab-Actor',
+    'Access-Control-Allow-Methods': 'GET, POST, PUT, PATCH, DELETE, OPTIONS',
+    'Access-Control-Allow-Headers': 'Content-Type, X-Lab-Actor, Accept',
     'Cache-Control': 'no-store',
   });
   res.end(payload);
@@ -206,8 +261,8 @@ async function handleApi(req, res, url) {
   if (req.method === 'OPTIONS') {
     res.writeHead(204, {
       'Access-Control-Allow-Origin': '*',
-      'Access-Control-Allow-Methods': 'GET, POST, PATCH, DELETE, OPTIONS',
-      'Access-Control-Allow-Headers': 'Content-Type, X-Lab-Actor',
+      'Access-Control-Allow-Methods': 'GET, POST, PUT, PATCH, DELETE, OPTIONS',
+      'Access-Control-Allow-Headers': 'Content-Type, X-Lab-Actor, Accept',
     });
     res.end();
     return;
@@ -369,6 +424,9 @@ async function handleApi(req, res, url) {
     const idx = store.projects.findIndex((x) => x.id === projectId);
     if (idx === -1) return sendJson(res, 404, { error: 'Project not found.' });
     const [removed] = store.projects.splice(idx, 1);
+    delete store.scriptWip[projectId];
+    store.scriptDrafts = store.scriptDrafts.filter((d) => d.projectId !== projectId);
+    store.scriptNotes = store.scriptNotes.filter((n) => n.projectId !== projectId);
     logActivity({
       actor,
       eventType: 'PROJECT_DELETED',
@@ -720,6 +778,192 @@ async function handleApi(req, res, url) {
       saveStore(store);
     }
     return sendJson(res, 200, { ok: true, imported, state: serializeState() });
+  }
+
+  // GET /api/projects/:id/scripts
+  const projScriptsMatch = pathname.match(/^\/api\/projects\/([^/]+)\/scripts$/);
+  if (projScriptsMatch && req.method === 'GET') {
+    const projectId = decodeURIComponent(projScriptsMatch[1]);
+    const p = store.projects.find((x) => x.id === projectId);
+    if (!p) return sendJson(res, 404, { error: 'Project not found.' });
+    return sendJson(res, 200, { ok: true, projectId, ...getProjectScriptsBundle(projectId), serverTime: nowIso() });
+  }
+
+  // POST /api/projects/:id/scripts — Publish immutable draft
+  if (projScriptsMatch && req.method === 'POST') {
+    const projectId = decodeURIComponent(projScriptsMatch[1]);
+    const p = store.projects.find((x) => x.id === projectId);
+    if (!p) return sendJson(res, 404, { error: 'Project not found.' });
+    const scriptSector = (p.sectors || []).find((s) => s.k === 'script');
+    if (!scriptSector) return sendJson(res, 404, { error: 'Script sector not found.' });
+
+    const content = String(body.content || '').replace(/\r\n/g, '\n');
+    const changeNote = String(body.changeNote || '').trim().slice(0, 160);
+    const sourceFilename = body.sourceFilename ? String(body.sourceFilename).trim().slice(0, 120) : null;
+    const clientMutationId = body.clientMutationId ? String(body.clientMutationId).slice(0, 80) : null;
+
+    if (!content.trim()) return sendJson(res, 400, { error: 'Script text cannot be empty.' });
+    if (content.length > 150000) return sendJson(res, 400, { error: 'Script exceeds 150,000 character limit.' });
+
+    if (clientMutationId && store.mutationIndex[clientMutationId]) {
+      return sendJson(res, 200, {
+        ok: true,
+        draftId: store.mutationIndex[clientMutationId],
+        duplicate: true,
+        ...getProjectScriptsBundle(projectId),
+        state: serializeState(),
+      });
+    }
+
+    const existingDrafts = store.scriptDrafts.filter((d) => d.projectId === projectId);
+    const nextVer = existingDrafts.reduce((m, d) => Math.max(m, d.version || 0), 0) + 1;
+    const draftId = safeClientId(body.id, 'scr');
+    const words = countWords(content);
+    const ts = nowIso();
+
+    store.scriptDrafts.push({
+      id: draftId,
+      projectId,
+      sectorId: scriptSector.id,
+      version: nextVer,
+      content,
+      sourceFilename,
+      changeNote,
+      wordCount: words,
+      uploadedBy: actor,
+      createdAt: ts,
+    });
+    delete store.scriptWip[projectId];
+    if (clientMutationId) store.mutationIndex[clientMutationId] = draftId;
+
+    logActivity({
+      projectId,
+      sectorKey: 'script',
+      actor,
+      eventType: 'SCRIPT_UPLOADED',
+      summary: `${actor} published Script Draft ${nextVer} for Project ${p.no} (${words} words)${changeNote ? ` — "${changeNote}"` : ''}`,
+    });
+    saveStore(store);
+    return sendJson(res, 201, {
+      ok: true,
+      draftId,
+      version: nextVer,
+      ...getProjectScriptsBundle(projectId),
+      state: serializeState(),
+    });
+  }
+
+  // PUT / DELETE /api/projects/:id/script-wip
+  const wipMatch = pathname.match(/^\/api\/projects\/([^/]+)\/script-wip$/);
+  if (wipMatch && (req.method === 'PUT' || req.method === 'POST')) {
+    const projectId = decodeURIComponent(wipMatch[1]);
+    const p = store.projects.find((x) => x.id === projectId);
+    const scriptSector = p ? (p.sectors || []).find((s) => s.k === 'script') : null;
+    if (!p || !scriptSector) return sendJson(res, 404, { error: 'Project or Script sector not found.' });
+
+    const content = String(body.content ?? '').replace(/\r\n/g, '\n');
+    const changeNote = String(body.changeNote || '').trim().slice(0, 160);
+    const sourceFilename = body.sourceFilename ? String(body.sourceFilename).trim().slice(0, 120) : null;
+    const baseVersion = Math.max(0, parseInt(body.baseVersion, 10) || 0);
+    if (content.length > 150000) return sendJson(res, 400, { error: 'Working draft exceeds 150,000 character limit.' });
+
+    const ts = nowIso();
+    const wip = {
+      projectId,
+      sectorId: scriptSector.id,
+      content,
+      changeNote,
+      sourceFilename,
+      wordCount: countWords(content),
+      baseVersion,
+      updatedBy: actor,
+      updatedAt: ts,
+    };
+    store.scriptWip[projectId] = wip;
+    saveStore(store);
+    return sendJson(res, 200, { ok: true, wip, serverTime: ts });
+  }
+
+  if (wipMatch && req.method === 'DELETE') {
+    const projectId = decodeURIComponent(wipMatch[1]);
+    delete store.scriptWip[projectId];
+    saveStore(store);
+    return sendJson(res, 200, { ok: true, wip: null, state: serializeState() });
+  }
+
+  // POST /api/scripts/:draftId/notes
+  const draftNotesMatch = pathname.match(/^\/api\/scripts\/([^/]+)\/notes$/);
+  if (draftNotesMatch && req.method === 'POST') {
+    const draftId = decodeURIComponent(draftNotesMatch[1]);
+    const draft = store.scriptDrafts.find((d) => d.id === draftId);
+    if (!draft) return sendJson(res, 404, { error: 'Script draft not found.' });
+
+    const noteBody = String(body.body || '').trim();
+    const sceneRef = String(body.sceneRef || '').trim().slice(0, 40);
+    const clientMutationId = body.clientMutationId ? String(body.clientMutationId).slice(0, 80) : null;
+    if (!noteBody || noteBody.length > 500) {
+      return sendJson(res, 400, { error: 'Review note must be between 1 and 500 characters.' });
+    }
+    if (clientMutationId && store.mutationIndex[clientMutationId]) {
+      return sendJson(res, 200, {
+        ok: true,
+        noteId: store.mutationIndex[clientMutationId],
+        duplicate: true,
+        ...getProjectScriptsBundle(draft.projectId),
+        state: serializeState(),
+      });
+    }
+
+    const noteId = safeClientId(body.id, 'snt');
+    store.scriptNotes.push({
+      id: noteId,
+      draftId,
+      projectId: draft.projectId,
+      author: actor,
+      sceneRef,
+      body: noteBody,
+      resolved: false,
+      resolvedBy: null,
+      createdAt: nowIso(),
+    });
+    if (clientMutationId) store.mutationIndex[clientMutationId] = noteId;
+
+    logActivity({
+      projectId: draft.projectId,
+      sectorKey: 'script',
+      actor,
+      eventType: 'SCRIPT_NOTE_ADDED',
+      summary: `${actor} left a review note on Script Draft ${draft.version}${sceneRef ? ` (${sceneRef})` : ''}`,
+    });
+    saveStore(store);
+    return sendJson(res, 201, {
+      ok: true,
+      noteId,
+      ...getProjectScriptsBundle(draft.projectId),
+      state: serializeState(),
+    });
+  }
+
+  // PATCH / DELETE /api/script-notes/:noteId
+  const noteMatch = pathname.match(/^\/api\/script-notes\/([^/]+)$/);
+  if (noteMatch && req.method === 'PATCH') {
+    const noteId = decodeURIComponent(noteMatch[1]);
+    const note = store.scriptNotes.find((n) => n.id === noteId);
+    if (!note) return sendJson(res, 404, { error: 'Review note not found.' });
+    const resolved = body.resolved !== undefined ? Boolean(body.resolved) : !note.resolved;
+    note.resolved = resolved;
+    note.resolvedBy = resolved ? actor : null;
+    saveStore(store);
+    return sendJson(res, 200, { ok: true, ...getProjectScriptsBundle(note.projectId), state: serializeState() });
+  }
+
+  if (noteMatch && req.method === 'DELETE') {
+    const noteId = decodeURIComponent(noteMatch[1]);
+    const idx = store.scriptNotes.findIndex((n) => n.id === noteId);
+    if (idx === -1) return sendJson(res, 200, { ok: true, state: serializeState() });
+    const [removed] = store.scriptNotes.splice(idx, 1);
+    saveStore(store);
+    return sendJson(res, 200, { ok: true, ...getProjectScriptsBundle(removed.projectId), state: serializeState() });
   }
 
   return sendJson(res, 404, { error: 'Route not found.' });

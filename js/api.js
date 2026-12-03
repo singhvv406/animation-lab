@@ -13,7 +13,7 @@ export class ApiError extends Error {
   }
 }
 
-async function request(method, path, { body, actor, timeoutMs = 12000 } = {}) {
+async function request(method, path, { body, actor, timeoutMs = 12000, keepalive = false } = {}) {
   const base = getApiBaseUrl();
   const url = `${base}${path}`;
   const controller = new AbortController();
@@ -24,12 +24,14 @@ async function request(method, path, { body, actor, timeoutMs = 12000 } = {}) {
   if (body !== undefined) headers['Content-Type'] = 'application/json';
 
   try {
-    const res = await fetch(url, {
+    const fetchOpts = {
       method,
       headers,
       body: body !== undefined ? JSON.stringify(body) : undefined,
-      signal: controller.signal,
-    });
+      signal: keepalive ? undefined : controller.signal,
+    };
+    if (keepalive) fetchOpts.keepalive = true;
+    const res = await fetch(url, fetchOpts);
     const text = await res.text();
     let data = {};
     try {
@@ -82,6 +84,33 @@ export const api = {
     request('POST', `/api/sectors/${encodeURIComponent(sectorId)}/reject`, { body: { note, actor }, actor }),
   withdrawSector: (sectorId, actor) =>
     request('POST', `/api/sectors/${encodeURIComponent(sectorId)}/withdraw`, { body: { actor }, actor }),
+  getProjectScripts: (projectId) =>
+    request('GET', `/api/projects/${encodeURIComponent(projectId)}/scripts`),
+  saveScriptWip: (projectId, payload, actor, { keepalive = false } = {}) =>
+    request('PUT', `/api/projects/${encodeURIComponent(projectId)}/script-wip`, {
+      body: { ...payload, actor },
+      actor,
+      keepalive,
+    }),
+  deleteScriptWip: (projectId, actor) =>
+    request('DELETE', `/api/projects/${encodeURIComponent(projectId)}/script-wip?actor=${encodeURIComponent(actor || 'D')}`, { actor }),
+  publishScriptDraft: (projectId, payload, actor) =>
+    request('POST', `/api/projects/${encodeURIComponent(projectId)}/scripts`, {
+      body: { ...payload, actor },
+      actor,
+    }),
+  addScriptNote: (draftId, payload, actor) =>
+    request('POST', `/api/scripts/${encodeURIComponent(draftId)}/notes`, {
+      body: { ...payload, actor },
+      actor,
+    }),
+  toggleScriptNote: (noteId, resolved, actor) =>
+    request('PATCH', `/api/script-notes/${encodeURIComponent(noteId)}`, {
+      body: { resolved, actor },
+      actor,
+    }),
+  deleteScriptNote: (noteId, actor) =>
+    request('DELETE', `/api/script-notes/${encodeURIComponent(noteId)}?actor=${encodeURIComponent(actor || 'D')}`, { actor }),
   migrateLegacy: (legacyState, actor) =>
     request('POST', '/api/migrate', { body: { legacyState, actor }, actor }),
 };

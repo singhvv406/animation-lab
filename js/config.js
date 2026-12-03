@@ -17,6 +17,9 @@ export const STORAGE_KEYS = {
   API_URL_OVERRIDE: 'thelab_api_url_v2',
   DEV_MODE: 'thelab_dev_mode_v2',
   OPEN_DAYS: 'thelab_open_days_v2',
+  SCRIPT_CACHE: 'thelab_scripts_cache_v1',
+  SCRIPT_WIP: 'thelab_script_wip_v1',
+  SCRIPT_VIEWED: 'thelab_script_viewed_v1',
   LEGACY: 'animlab_v1',
 };
 
