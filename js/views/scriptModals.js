@@ -549,6 +549,7 @@ function renderScriptReaderModal(project, sector, modal) {
                     <button type="button" class="${size === 'l' ? 'on' : ''}" data-action="script-reader-size" data-size="l" aria-label="Large script text">L</button>
                   </div>
                   <button type="button" class="btn-ghost-sm" data-action="script-copy">Copy</button>
+                  <button type="button" class="btn-ghost-sm" data-action="script-copy-link" data-project-id="${esc(project.id)}">Share Link</button>
                   <button type="button" class="btn-ghost-sm" data-action="script-download">Download .txt</button>`
                 : ''
             }

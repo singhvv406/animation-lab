@@ -649,6 +649,14 @@ select:hover {
   justify-content: space-between;
   gap: 10px;
   margin-top: auto;
+  flex-wrap: wrap;
+}
+
+.proj-card-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
 }
 
 /* Split Panels: Deadline Radar & Live Activity */

@@ -1,4 +1,4 @@
-const CACHE_NAME = 'the-lab-shell-v4';
+const CACHE_NAME = 'the-lab-shell-v5';
 
 const CORE_ASSETS = [
   './',

@@ -5,7 +5,7 @@
 import { SECTOR_META, STATUS_LABELS } from '../config.js';
 import { getDeadlineRadar, getNextProjectDeadline } from '../deadlines.js';
 import { computeLeaderboard, isSectorAccepted, projectPercent } from '../scoring.js';
-import { getNow, store } from '../state.js';
+import { getLocalWip, getNow, hasUnseenScriptUpdate, store } from '../state.js';
 import { dateFromStartOffset, esc, fmtRelativeTime, fmtShortDate, formatPts } from '../utils.js';
 
 export function renderProjectCard(project, nowDate) {
@@ -45,6 +45,13 @@ export function renderProjectCard(project, nowDate) {
         <span class="dl-val">All 4 sectors accepted</span>
       </div>`;
 
+  const scriptSec = (project.sectors || []).find((s) => s.k === 'script');
+  const sm = scriptSec?.scriptMeta || null;
+  const hasDrafts = Boolean(sm && sm.draftCount > 0);
+  const hasLocalWip = Boolean(getLocalWip(project.id)?.content?.trim());
+  const hasScript = hasDrafts || Boolean(sm?.hasWip) || hasLocalWip;
+  const unseenScript = hasUnseenScriptUpdate(project.id, sm);
+
   return `
     <article class="panel proj-card ${project.status === 'archived' ? 'is-archived' : ''}" data-project-id="${esc(project.id)}">
       <div class="proj-card-head">
@@ -60,7 +67,14 @@ export function renderProjectCard(project, nowDate) {
       ${dlHtml}
       <div class="proj-card-foot">
         <span class="muted tabular">${acceptedCount}/4 sectors accepted</span>
-        <button class="btn-primary-sm" data-action="open-project" data-project-id="${esc(project.id)}">Open project →</button>
+        <div class="proj-card-actions">
+          ${
+            hasScript
+              ? `<button type="button" class="btn-go-sm" data-action="open-script-reader" data-project-id="${esc(project.id)}">Read Script${hasDrafts ? ` (v${sm.latestVersion})` : ''}${unseenScript ? ' · New' : ''}</button>`
+              : ''
+          }
+          <button type="button" class="btn-primary-sm" data-action="open-project" data-project-id="${esc(project.id)}">Open project →</button>
+        </div>
       </div>
     </article>`;
 }

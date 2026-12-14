@@ -1122,6 +1122,21 @@ function handleClick(event) {
       break;
     }
 
+    case 'script-copy-link': {
+      const projectId = btn.dataset.projectId || store.scriptModal?.projectId;
+      if (!projectId) break;
+      const shareUrl = `${window.location.origin}${window.location.pathname}?script=${encodeURIComponent(projectId)}`;
+      if (navigator.clipboard?.writeText) {
+        navigator.clipboard
+          .writeText(shareUrl)
+          .then(() => pushToast('One-click view link copied to clipboard.', 'success'))
+          .catch(() => pushToast('Could not access clipboard.', 'warn'));
+      } else {
+        pushToast('Clipboard API unavailable in this browser.', 'warn');
+      }
+      break;
+    }
+
     case 'script-download': {
       const active = getActiveReaderScript();
       const proj = findProject(store.scriptModal?.projectId);
@@ -1445,6 +1460,26 @@ function boot() {
   initPWA();
   render('all');
   startSyncLoop();
+
+  // One-click deep-link: ?script=<projectId> opens the Script Reader directly
+  try {
+    const params = new URLSearchParams(window.location.search);
+    const scriptProjectId = params.get('script');
+    if (scriptProjectId) {
+      params.delete('script');
+      const nextUrl = `${window.location.pathname}${params.toString() ? `?${params.toString()}` : ''}${window.location.hash}`;
+      window.history.replaceState({}, '', nextUrl);
+      pullState(true).finally(() => {
+        if (findProject(scriptProjectId)) {
+          openScriptReaderModal(scriptProjectId);
+        } else {
+          pushToast('Shared script project not found yet — try syncing.', 'warn');
+        }
+      });
+    }
+  } catch {
+    // ignore URL parse errors
+  }
 }
 
 boot();
