@@ -307,75 +307,7 @@ export function highlightEscapedText(raw, query = '', escFn = defaultEscapeHtml)
   return { html: out, count };
 }
 
-export function getFocusedBlockRange(blocks = [], markIndex = null) {
-  const total = blocks.length;
-  if (total === 0 || markIndex === null || markIndex === undefined) {
-    return { start: 0, end: total, isFocused: false };
-  }
-  const idx = Math.max(0, Math.min(total - 1, Math.floor(Number(markIndex) || 0)));
-  const hasScenes = blocks.some((b) => b.type === 'scene');
-  if (hasScenes) {
-    let start = 0;
-    for (let i = idx; i >= 0; i--) {
-      if (blocks[i].type === 'scene') {
-        start = i;
-        break;
-      }
-    }
-    let end = total;
-    for (let i = idx + 1; i < total; i++) {
-      if (blocks[i].type === 'scene') {
-        end = i;
-        break;
-      }
-    }
-    return { start, end, isFocused: start > 0 || end < total };
-  }
-  const start = Math.max(0, idx - 2);
-  const end = Math.min(total, idx + 5);
-  return { start, end, isFocused: start > 0 || end < total };
-}
-
-export function getScriptMarkContext(parsed, blockIndex = 0) {
-  const blocks = parsed?.blocks || [];
-  if (blocks.length === 0) {
-    return { blockIndex: 0, sceneLabel: '', excerpt: '' };
-  }
-  const idx = Math.max(0, Math.min(blocks.length - 1, Math.floor(Number(blockIndex) || 0)));
-  let sceneBlock = null;
-  for (let i = idx; i >= 0; i--) {
-    if (blocks[i].type === 'scene') {
-      sceneBlock = blocks[i];
-      break;
-    }
-  }
-  const sceneLabel = sceneBlock
-    ? `SC ${String(sceneBlock.number).padStart(2, '0')} · ${sceneBlock.text}`
-    : `Part ${idx + 1} of ${blocks.length}`;
-  const b = blocks[idx];
-  let rawText = '';
-  if (b.type === 'dialogue') {
-    rawText = `${b.speaker}: ${(b.lines || []).join(' ')}`;
-  } else if (b.lines) {
-    rawText = b.lines.join(' ');
-  } else {
-    rawText = b.text || '';
-  }
-  const excerpt = rawText.trim().replace(/\s+/g, ' ').slice(0, 120);
-  return { blockIndex: idx, sceneLabel: sceneLabel.slice(0, 120), excerpt };
-}
-
-export function renderFormattedScriptHtml(
-  parsed,
-  {
-    query = '',
-    escFn = defaultEscapeHtml,
-    markIndex = null,
-    markedBy = 'D',
-    focusMarked = false,
-    canMark = false,
-  } = {}
-) {
+export function renderFormattedScriptHtml(parsed, { query = '', escFn = defaultEscapeHtml } = {}) {
   const blocks = parsed?.blocks || [];
   let matchCount = 0;
   const hi = (txt) => {
@@ -388,71 +320,37 @@ export function renderFormattedScriptHtml(
     return {
       html: '<p class="scr-empty-sheet">No script text yet.</p>',
       matchCount: 0,
-      focusedRange: { start: 0, end: 0, isFocused: false },
-      totalBlocks: 0,
     };
   }
 
-  const validMark =
-    markIndex !== null && markIndex !== undefined && Number.isFinite(Number(markIndex))
-      ? Math.max(0, Math.min(blocks.length - 1, Math.floor(Number(markIndex))))
-      : null;
-  const range = focusMarked && validMark !== null
-    ? getFocusedBlockRange(blocks, validMark)
-    : { start: 0, end: blocks.length, isFocused: false };
-
-  const parts = [];
-  for (let idx = range.start; idx < range.end; idx++) {
-    const b = blocks[idx];
-    const isMarked = validMark === idx;
-    let inner = '';
+  const parts = blocks.map((b) => {
     switch (b.type) {
       case 'scene':
-        inner = `
+        return `
           <div class="scr-scene" id="${escFn(b.id)}" data-scene-num="${b.number}">
             <span class="scr-scene-num">SC ${String(b.number).padStart(2, '0')}</span>
             <h4 class="scr-scene-title">${hi(b.text)}</h4>
           </div>`;
-        break;
       case 'cue':
-        inner = `<div class="scr-cue">${hi(b.text)}</div>`;
-        break;
+        return `<div class="scr-cue">${hi(b.text)}</div>`;
       case 'dialogue':
-        inner = `
+        return `
           <div class="scr-dialogue">
             <div class="scr-speaker">${hi(b.speaker)}</div>
             ${b.parenthetical ? `<div class="scr-paren">${hi(b.parenthetical)}</div>` : ''}
             <div class="scr-speech">${b.lines.map((l) => `<p>${hi(l)}</p>`).join('')}</div>
           </div>`;
-        break;
       case 'parenthetical':
-        inner = `<p class="scr-paren scr-paren-solo">${hi(b.text)}</p>`;
-        break;
+        return `<p class="scr-paren scr-paren-solo">${hi(b.text)}</p>`;
       case 'action':
       default:
-        inner = `<p class="scr-action">${b.lines.map((l) => hi(l)).join('<br>')}</p>`;
-        break;
+        return `<p class="scr-action">${b.lines.map((l) => hi(l)).join('<br>')}</p>`;
     }
-
-    const markUi = isMarked
-      ? `<span class="scr-mark-badge" data-testid="active-script-mark">📌 ${escFn(markedBy || 'D')} is here</span>`
-      : canMark
-        ? `<button type="button" class="scr-mark-btn" data-action="script-set-mark" data-block-index="${idx}" title="Leave storyboard mark here">Mark here</button>`
-        : '';
-
-    parts.push(
-      `<div class="scr-block ${isMarked ? 'is-marked-block' : ''}" data-block-index="${idx}"${isMarked ? ' id="script-active-mark"' : ''}>
-        <div class="scr-block-body">${inner}</div>
-        ${markUi ? `<div class="scr-block-rail">${markUi}</div>` : ''}
-      </div>`
-    );
-  }
+  });
 
   return {
     html: parts.join('\n'),
     matchCount,
-    focusedRange: range,
-    totalBlocks: blocks.length,
   };
 }
 

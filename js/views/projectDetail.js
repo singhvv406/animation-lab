@@ -287,12 +287,6 @@ export function renderSectorCard(project, sector, nowDate) {
           </div>`
         : '';
 
-    const markCue = sm?.mark
-      ? `<div class="sv-wip-cue">
-          <span>📌 <strong>${esc(sm.mark.markedBy)}</strong> is on ${esc(sm.mark.sceneLabel || `Part ${(sm.mark.blockIndex || 0) + 1}`)}</span>
-        </div>`
-      : '';
-
     scriptVaultHtml = `
       <div class="script-vault ${unseen ? 'has-update' : ''}" data-testid="script-vault">
         <div class="sv-top">
@@ -303,7 +297,6 @@ export function renderSectorCard(project, sector, nowDate) {
             </div>
             ${statusLine}
             ${wipCue}
-            ${markCue}
           </div>
           <div class="sv-actions">
             ${

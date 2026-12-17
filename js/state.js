@@ -472,7 +472,7 @@ export function refreshLegacyDetector() {
 // =========================================================================
 
 export function getProjectScriptBundle(projectId) {
-  return store.scriptBundles[projectId] || { projectId, wip: null, drafts: [], notes: [], mark: null };
+  return store.scriptBundles[projectId] || { projectId, wip: null, drafts: [], notes: [] };
 }
 
 export function getLocalWip(projectId) {
@@ -554,7 +554,6 @@ export function applyProjectScriptsBundle(projectId, bundle) {
     wip: bundle.wip || null,
     drafts: Array.isArray(bundle.drafts) ? bundle.drafts : [],
     notes: Array.isArray(bundle.notes) ? bundle.notes : [],
-    mark: bundle.mark || null,
     fetchedAt: new Date().toISOString(),
   };
   persistScriptBundles();
@@ -581,7 +580,6 @@ export function applyProjectScriptsBundle(projectId, bundle) {
       wipWordCount: hasWip ? wip.wordCount || 0 : 0,
       wipUpdatedBy: hasWip ? wip.updatedBy || null : null,
       wipUpdatedAt: hasWip ? wip.updatedAt || null : null,
-      mark: store.scriptBundles[projectId].mark || null,
     };
     persistCache();
   }
@@ -654,32 +652,5 @@ export function optimisticDeleteScriptNote(projectId, noteId) {
   applyProjectScriptsBundle(projectId, {
     ...bundle,
     notes: bundle.notes.filter((n) => n.id !== noteId),
-  });
-}
-
-export function optimisticSetScriptMark(projectId, markPayload) {
-  const bundle = getProjectScriptBundle(projectId);
-  const mark = {
-    projectId,
-    draftId: markPayload.draftId || null,
-    blockIndex: Math.max(0, Math.floor(Number(markPayload.blockIndex) || 0)),
-    sceneLabel: markPayload.sceneLabel || '',
-    excerpt: markPayload.excerpt || '',
-    note: markPayload.note || '',
-    markedBy: store.actor || 'D',
-    updatedAt: new Date().toISOString(),
-  };
-  applyProjectScriptsBundle(projectId, {
-    ...bundle,
-    mark,
-  });
-  return mark;
-}
-
-export function optimisticClearScriptMark(projectId) {
-  const bundle = getProjectScriptBundle(projectId);
-  applyProjectScriptsBundle(projectId, {
-    ...bundle,
-    mark: null,
   });
 }
