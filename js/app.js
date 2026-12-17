@@ -2,12 +2,14 @@
  * The Lab — Main Application Shell, Event Delegation & Scoped DOM Patching
  */
 
+import { api } from './api.js';
 import { setApiBaseUrlOverride } from './config.js';
 import { canShowInstallButton, initPWA, pwaState, triggerInstall } from './pwa.js';
 import { computeLeaderboard, pendingReviewsForActor } from './scoring.js';
 import {
   countWords,
   estimateRuntimeLabel,
+  getScriptMarkContext,
   parseScriptBlocks,
   renderFormattedScriptHtml,
   renderRawScriptHtml,
@@ -15,6 +17,7 @@ import {
   validateScriptFile,
 } from './scriptParser.js';
 import {
+  applyProjectScriptsBundle,
   clearLocalWip,
   emit,
   findProject,
@@ -34,6 +37,8 @@ import {
   optimisticDeleteTask,
   optimisticPublishScriptDraft,
   optimisticRejectSector,
+  optimisticSetScriptMark,
+  optimisticClearScriptMark,
   optimisticSetSectorStatus,
   optimisticSubmitSector,
   optimisticToggleApproval,
@@ -410,10 +415,20 @@ function renderReaderSearchResultsOnly() {
     text = draft ? draft.content : localWip?.content || bundle.wip?.content || '';
   }
   const query = modal.searchQuery || '';
+  const parsed = modal.readerFormat === 'raw' ? null : parseScriptBlocks(text);
+  const mark = bundle.mark || null;
+  const focusMarked = modal.focusMarked !== false && Boolean(mark) && !query.trim() && modal.readerFormat !== 'raw';
   const rendered =
     modal.readerFormat === 'raw'
       ? renderRawScriptHtml(text, { query, escFn: esc })
-      : renderFormattedScriptHtml(parseScriptBlocks(text), { query, escFn: esc });
+      : renderFormattedScriptHtml(parsed, {
+          query,
+          escFn: esc,
+          markIndex: mark ? mark.blockIndex : null,
+          markedBy: mark?.markedBy || 'D',
+          focusMarked,
+          canMark: !isViewer(),
+        });
   const sheet = $('#script-reader-sheet');
   if (sheet) sheet.innerHTML = rendered.html;
   const countEl = $('#script-search-count');
@@ -435,6 +450,27 @@ function getActiveReaderScript() {
   if (draft) return { content: draft.content, label: `draft-v${draft.version}` };
   const fallback = localWip?.content || bundle.wip?.content || '';
   return fallback ? { content: fallback, label: 'working' } : null;
+}
+
+function applyMarkAtBlock(modal, parsed, blockIndex) {
+  const ctx = getScriptMarkContext(parsed, blockIndex);
+  const payload = {
+    draftId: modal.selectedDraftId || null,
+    blockIndex: ctx.blockIndex,
+    sceneLabel: ctx.sceneLabel,
+    excerpt: ctx.excerpt,
+  };
+  optimisticSetScriptMark(modal.projectId, payload);
+  renderModals();
+  renderMainView();
+  api
+    .setScriptMark(modal.projectId, payload, store.actor || 'D')
+    .then((bundle) => {
+      applyProjectScriptsBundle(modal.projectId, bundle);
+      renderModals();
+      renderMainView();
+    })
+    .catch(() => pushToast('Mark saved locally — will sync when online.', 'warn'));
 }
 
 function openScriptStudioModal(projectId, tab = 'write') {
@@ -496,6 +532,7 @@ function openScriptReaderModal(projectId, selectedDraftId = null) {
     selectedDraftId: initialDraftId,
     readerFormat: store.scriptModal?.readerFormat || 'formatted',
     readerSize: store.scriptModal?.readerSize || 'm',
+    focusMarked: true,
     searchQuery: '',
     mobilePane: 'script',
     loading: bundle.drafts.length === 0,
@@ -1119,6 +1156,54 @@ function handleClick(event) {
       } else {
         pushToast('Clipboard API unavailable in this browser.', 'warn');
       }
+      break;
+    }
+
+    case 'script-toggle-focus': {
+      if (!store.scriptModal) break;
+      store.scriptModal.focusMarked = store.scriptModal.focusMarked === false;
+      renderModals();
+      break;
+    }
+
+    case 'script-set-mark': {
+      if (isViewer()) break;
+      const modal = store.scriptModal;
+      const active = getActiveReaderScript();
+      if (!modal || !active) break;
+      applyMarkAtBlock(modal, parseScriptBlocks(active.content), Number(btn.dataset.blockIndex) || 0);
+      break;
+    }
+
+    case 'script-mark-step': {
+      if (isViewer()) break;
+      const modal = store.scriptModal;
+      const active = getActiveReaderScript();
+      if (!modal || !active) break;
+      const bundle = getProjectScriptBundle(modal.projectId);
+      const parsed = parseScriptBlocks(active.content);
+      if (!parsed.blocks.length) break;
+      const curIdx = bundle.mark ? bundle.mark.blockIndex : 0;
+      const nextIdx = Math.max(0, Math.min(parsed.blocks.length - 1, curIdx + (Number(btn.dataset.delta) || 0)));
+      applyMarkAtBlock(modal, parsed, nextIdx);
+      break;
+    }
+
+    case 'script-clear-mark': {
+      if (isViewer()) break;
+      const modal = store.scriptModal;
+      if (!modal) break;
+      optimisticClearScriptMark(modal.projectId);
+      renderModals();
+      renderMainView();
+      api
+        .clearScriptMark(modal.projectId, store.actor || 'D')
+        .then((res) => {
+          applyProjectScriptsBundle(modal.projectId, res);
+          renderModals();
+          renderMainView();
+        })
+        .catch(() => pushToast('Could not clear mark on server.', 'warn'));
       break;
     }
 

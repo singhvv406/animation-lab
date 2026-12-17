@@ -106,6 +106,7 @@ function createInitialStore() {
     scriptWip: {},
     scriptDrafts: [],
     scriptNotes: [],
+    scriptMarks: {},
     mutationIndex: {},
   };
 }
@@ -119,6 +120,7 @@ function loadStore() {
         parsed.scriptWip = parsed.scriptWip && typeof parsed.scriptWip === 'object' ? parsed.scriptWip : {};
         parsed.scriptDrafts = Array.isArray(parsed.scriptDrafts) ? parsed.scriptDrafts : [];
         parsed.scriptNotes = Array.isArray(parsed.scriptNotes) ? parsed.scriptNotes : [];
+        parsed.scriptMarks = parsed.scriptMarks && typeof parsed.scriptMarks === 'object' ? parsed.scriptMarks : {};
         parsed.mutationIndex = parsed.mutationIndex || {};
         parsed.nextProjectNumber = parsed.nextProjectNumber || (parsed.projects.reduce((m, p) => Math.max(m, p.no || 0), 0) + 1);
         return parsed;
@@ -183,7 +185,8 @@ function getProjectScriptMeta(projectId) {
   const wip = store.scriptWip[projectId] || null;
   const hasWip = Boolean(wip && String(wip.content || '').trim().length > 0);
   const openNotesCount = store.scriptNotes.filter((n) => n.projectId === projectId && !n.resolved).length;
-  if (!latest && !hasWip && openNotesCount === 0) return null;
+  const mark = (store.scriptMarks && store.scriptMarks[projectId]) || null;
+  if (!latest && !hasWip && openNotesCount === 0 && !mark) return null;
   return {
     draftCount: drafts.length,
     latestVersion: latest ? latest.version : 0,
@@ -197,6 +200,7 @@ function getProjectScriptMeta(projectId) {
     wipWordCount: hasWip ? wip.wordCount : 0,
     wipUpdatedBy: hasWip ? wip.updatedBy : null,
     wipUpdatedAt: hasWip ? wip.updatedAt : null,
+    mark,
   };
 }
 
@@ -208,7 +212,8 @@ function getProjectScriptsBundle(projectId) {
   const notes = store.scriptNotes
     .filter((n) => n.projectId === projectId)
     .sort((a, b) => String(a.createdAt).localeCompare(String(b.createdAt)));
-  return { wip, drafts, notes };
+  const mark = (store.scriptMarks && store.scriptMarks[projectId]) || null;
+  return { wip, drafts, notes, mark };
 }
 
 function serializeState() {
@@ -425,6 +430,7 @@ async function handleApi(req, res, url) {
     if (idx === -1) return sendJson(res, 404, { error: 'Project not found.' });
     const [removed] = store.projects.splice(idx, 1);
     delete store.scriptWip[projectId];
+    if (store.scriptMarks) delete store.scriptMarks[projectId];
     store.scriptDrafts = store.scriptDrafts.filter((d) => d.projectId !== projectId);
     store.scriptNotes = store.scriptNotes.filter((n) => n.projectId !== projectId);
     logActivity({
@@ -889,6 +895,35 @@ async function handleApi(req, res, url) {
     delete store.scriptWip[projectId];
     saveStore(store);
     return sendJson(res, 200, { ok: true, wip: null, state: serializeState() });
+  }
+
+  // PUT / POST / DELETE /api/projects/:id/script-mark
+  const markMatch = pathname.match(/^\/api\/projects\/([^/]+)\/script-mark$/);
+  if (markMatch && (req.method === 'PUT' || req.method === 'POST')) {
+    const projectId = decodeURIComponent(markMatch[1]);
+    const p = store.projects.find((x) => x.id === projectId);
+    if (!p) return sendJson(res, 404, { error: 'Project not found.' });
+    store.scriptMarks = store.scriptMarks || {};
+    const ts = nowIso();
+    store.scriptMarks[projectId] = {
+      projectId,
+      draftId: body.draftId ? String(body.draftId).trim().slice(0, 80) : null,
+      blockIndex: Math.max(0, Math.floor(Number(body.blockIndex) || 0)),
+      sceneLabel: String(body.sceneLabel || '').trim().slice(0, 120),
+      excerpt: String(body.excerpt || '').trim().slice(0, 180),
+      note: String(body.note || '').trim().slice(0, 160),
+      markedBy: actor,
+      updatedAt: ts,
+    };
+    saveStore(store);
+    return sendJson(res, 200, { ok: true, ...getProjectScriptsBundle(projectId), state: serializeState() });
+  }
+
+  if (markMatch && req.method === 'DELETE') {
+    const projectId = decodeURIComponent(markMatch[1]);
+    if (store.scriptMarks) delete store.scriptMarks[projectId];
+    saveStore(store);
+    return sendJson(res, 200, { ok: true, ...getProjectScriptsBundle(projectId), state: serializeState() });
   }
 
   // POST /api/scripts/:draftId/notes

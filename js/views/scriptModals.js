@@ -365,11 +365,24 @@ function renderScriptReaderModal(project, sector, modal) {
   const mobilePane = modal.mobilePane || 'script';
 
   const parsed = activeItem ? parseScriptBlocks(activeItem.content) : null;
+  const mark = bundle.mark || null;
+  const totalBlocks = parsed?.blocks?.length || 0;
+  const hasMark = Boolean(mark && totalBlocks > 0);
+  const focusMarked = modal.focusMarked !== false && hasMark && format === 'formatted' && !query.trim();
+  const canMark = !readonly && format === 'formatted';
+
   const rendered = activeItem
     ? format === 'raw'
       ? renderRawScriptHtml(activeItem.content, { query, escFn: esc })
-      : renderFormattedScriptHtml(parsed, { query, escFn: esc })
-    : { html: '', matchCount: 0 };
+      : renderFormattedScriptHtml(parsed, {
+          query,
+          escFn: esc,
+          markIndex: hasMark ? mark.blockIndex : null,
+          markedBy: mark?.markedBy || 'D',
+          focusMarked,
+          canMark,
+        })
+    : { html: '', matchCount: 0, focusedRange: { start: 0, end: 0, isFocused: false }, totalBlocks: 0 };
 
   const draftNotes =
     activeItem && !activeItem.isWip
@@ -595,6 +608,36 @@ function renderScriptReaderModal(project, sector, modal) {
                         <span class="muted tabular" id="script-search-count">${query.trim() ? `${rendered.matchCount} match${rendered.matchCount === 1 ? '' : 'es'}` : ''}</span>
                       </div>
                       ${sceneIndexHtml}
+                    </div>
+                    <div class="scr-mark-bar ${hasMark ? 'has-mark' : ''}" data-testid="script-mark-bar">
+                      ${
+                        hasMark
+                          ? `<div class="scr-mark-info">
+                              <span class="scr-mark-pill">📌 ${esc(mark.markedBy)} IS ON</span>
+                              <strong>${esc(mark.sceneLabel || `Part ${mark.blockIndex + 1}`)}</strong>
+                              ${mark.excerpt ? `<span class="muted scr-mark-excerpt">"${esc(mark.excerpt)}"</span>` : ''}
+                              <span class="muted tabular">· ${esc(fmtRelativeTime(mark.updatedAt, nowMs))}</span>
+                            </div>
+                            <div class="scr-mark-actions">
+                              <button type="button" class="${focusMarked ? 'btn-go-sm' : 'btn-ghost-sm'}" data-action="script-toggle-focus">
+                                ${focusMarked ? 'Show Full Script' : 'Only Marked Part'}
+                              </button>
+                              ${
+                                !readonly
+                                  ? `<button type="button" class="btn-ghost-sm" data-action="script-mark-step" data-delta="-1" title="Move mark to previous part">← Prev</button>
+                                     <button type="button" class="btn-ghost-sm" data-action="script-mark-step" data-delta="1" title="Move mark to next part">Next →</button>
+                                     <button type="button" class="btn-link" data-action="script-clear-mark">Clear</button>`
+                                  : ''
+                              }
+                            </div>`
+                          : `<div class="scr-mark-info">
+                              <span class="muted">📌 Storyboard Mark: ${
+                                readonly
+                                  ? 'No live mark set yet.'
+                                  : 'Click <strong>Mark here</strong> on any part below so everyone sees only that section live.'
+                              }</span>
+                            </div>`
+                      }
                     </div>
                     <div class="scr-sheet size-${esc(size)}" id="script-reader-sheet" tabindex="0">
                       ${rendered.html}

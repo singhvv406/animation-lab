@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import {
   countWords,
   estimateRuntimeLabel,
+  getFocusedBlockRange,
+  getScriptMarkContext,
   highlightEscapedText,
   MAX_SCRIPT_CHARS,
   parseScriptBlocks,
@@ -103,4 +105,33 @@ test('validateScriptContent and validateScriptFile enforce limits and types', ()
   assert.equal(validateScriptFile({ name: 'ep1.fountain', type: '', size: 4096 }).ok, true);
   assert.equal(validateScriptFile({ name: 'video.mp4', type: 'video/mp4', size: 1024 }).ok, false);
   assert.equal(validateScriptFile({ name: 'huge.txt', type: 'text/plain', size: 200 * 1024 }).ok, false);
+});
+
+test('getFocusedBlockRange and renderFormattedScriptHtml focus only on marked scene', () => {
+  const script = [
+    'SCENE 1 — LAB',
+    'NOVA: Scene one line.',
+    'SCENE 2 — ROOFTOP',
+    'KAI: Scene two line.',
+    'SCENE 3 — STREET',
+    'NOVA: Scene three line.',
+  ].join('\n');
+  const parsed = parseScriptBlocks(script);
+  const range = getFocusedBlockRange(parsed.blocks, 3);
+  assert.deepEqual(range, { start: 2, end: 4, isFocused: true });
+
+  const ctx = getScriptMarkContext(parsed, 3);
+  assert.equal(ctx.sceneLabel, 'SC 02 · SCENE 2 — ROOFTOP');
+  assert.ok(ctx.excerpt.includes('KAI: Scene two line.'));
+
+  const rendered = renderFormattedScriptHtml(parsed, {
+    markIndex: 3,
+    markedBy: 'D',
+    focusMarked: true,
+    canMark: true,
+  });
+  assert.ok(rendered.html.includes('SCENE 2 — ROOFTOP'));
+  assert.ok(rendered.html.includes('D is here'));
+  assert.ok(!rendered.html.includes('Scene one line.'));
+  assert.ok(!rendered.html.includes('Scene three line.'));
 });

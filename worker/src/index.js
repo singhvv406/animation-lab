@@ -165,7 +165,29 @@ async function getProjectScriptsBundle(db, projectId) {
     createdAt: n.created_at,
   }));
 
-  return { wip, drafts, notes };
+  let mark = null;
+  try {
+    const markRow = await db
+      .prepare('SELECT project_id, draft_id, block_index, scene_label, excerpt, note, marked_by, updated_at FROM script_marks WHERE project_id = ?')
+      .bind(projectId)
+      .first();
+    if (markRow) {
+      mark = {
+        projectId: markRow.project_id,
+        draftId: markRow.draft_id || null,
+        blockIndex: Number(markRow.block_index) || 0,
+        sceneLabel: markRow.scene_label || '',
+        excerpt: markRow.excerpt || '',
+        note: markRow.note || '',
+        markedBy: markRow.marked_by || 'D',
+        updatedAt: markRow.updated_at,
+      };
+    }
+  } catch {
+    // Migration 0003 not yet applied
+  }
+
+  return { wip, drafts, notes, mark };
 }
 
 async function getFullState(db) {
@@ -202,6 +224,7 @@ async function getFullState(db) {
           wipWordCount: 0,
           wipUpdatedBy: null,
           wipUpdatedAt: null,
+          mark: null,
         });
       }
       return scriptMetaByProject.get(pid);
@@ -233,6 +256,27 @@ async function getFullState(db) {
     for (const row of noteMetaRes.results || []) {
       const m = ensureMeta(row.project_id);
       m.openNotesCount = row.open_count || 0;
+    }
+
+    try {
+      const markMetaRes = await db
+        .prepare('SELECT project_id, draft_id, block_index, scene_label, excerpt, note, marked_by, updated_at FROM script_marks')
+        .all();
+      for (const row of markMetaRes.results || []) {
+        const m = ensureMeta(row.project_id);
+        m.mark = {
+          projectId: row.project_id,
+          draftId: row.draft_id || null,
+          blockIndex: Number(row.block_index) || 0,
+          sceneLabel: row.scene_label || '',
+          excerpt: row.excerpt || '',
+          note: row.note || '',
+          markedBy: row.marked_by || 'D',
+          updatedAt: row.updated_at,
+        };
+      }
+    } catch {
+      // Migration 0003 not yet applied
     }
   } catch {
     // Migration 0002 not yet applied on remote D1; keep existing app running cleanly
@@ -502,7 +546,12 @@ export default {
         const projectId = decodeURIComponent(projMatch[1]);
         const project = await db.prepare('SELECT * FROM projects WHERE id = ?').bind(projectId).first();
         if (!project) return json({ error: 'Project not found.' }, 404, env, request);
-        // Clean up script tables first if migration 0002 is applied
+        // Clean up script tables first if migrations 0002/0003 are applied
+        try {
+          await db.prepare('DELETE FROM script_marks WHERE project_id = ?').bind(projectId).run();
+        } catch {
+          // ignore if migration 0003 not yet applied
+        }
         try {
           await db.batch([
             db.prepare('DELETE FROM script_notes WHERE project_id = ?').bind(projectId),
@@ -1029,6 +1078,47 @@ export default {
         const projectId = decodeURIComponent(wipMatch[1]);
         await db.prepare('DELETE FROM script_wip WHERE project_id = ?').bind(projectId).run();
         return json({ ok: true, wip: null, state: await getFullState(db) }, 200, env, request);
+      }
+
+      // PUT / POST / DELETE /api/projects/:id/script-mark — Live storyboard reading mark
+      const markMatch = pathname.match(/^\/api\/projects\/([^/]+)\/script-mark$/);
+      if (markMatch && (request.method === 'PUT' || request.method === 'POST')) {
+        const projectId = decodeURIComponent(markMatch[1]);
+        const project = await db.prepare('SELECT id, project_number FROM projects WHERE id = ?').bind(projectId).first();
+        if (!project) return json({ error: 'Project not found.' }, 404, env, request);
+
+        const blockIndex = Math.max(0, Math.floor(Number(body.blockIndex) || 0));
+        const draftId = body.draftId ? String(body.draftId).trim().slice(0, 80) : null;
+        const sceneLabel = String(body.sceneLabel || '').trim().slice(0, 120);
+        const excerpt = String(body.excerpt || '').trim().slice(0, 180);
+        const note = String(body.note || '').trim().slice(0, 160);
+        const ts = nowIso();
+
+        await db
+          .prepare(
+            `INSERT INTO script_marks (project_id, draft_id, block_index, scene_label, excerpt, note, marked_by, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+             ON CONFLICT(project_id) DO UPDATE SET
+               draft_id = excluded.draft_id,
+               block_index = excluded.block_index,
+               scene_label = excluded.scene_label,
+               excerpt = excluded.excerpt,
+               note = excluded.note,
+               marked_by = excluded.marked_by,
+               updated_at = excluded.updated_at`
+          )
+          .bind(projectId, draftId, blockIndex, sceneLabel, excerpt, note, actor, ts)
+          .run();
+
+        const bundle = await getProjectScriptsBundle(db, projectId);
+        return json({ ok: true, ...bundle, state: await getFullState(db) }, 200, env, request);
+      }
+
+      if (markMatch && request.method === 'DELETE') {
+        const projectId = decodeURIComponent(markMatch[1]);
+        await db.prepare('DELETE FROM script_marks WHERE project_id = ?').bind(projectId).run();
+        const bundle = await getProjectScriptsBundle(db, projectId);
+        return json({ ok: true, ...bundle, state: await getFullState(db) }, 200, env, request);
       }
 
       // POST /api/scripts/:draftId/notes — Add a peer review note on a specific script draft

@@ -111,6 +111,15 @@ export const api = {
     }),
   deleteScriptNote: (noteId, actor) =>
     request('DELETE', `/api/script-notes/${encodeURIComponent(noteId)}?actor=${encodeURIComponent(actor || 'D')}`, { actor }),
+  setScriptMark: (projectId, payload, actor) =>
+    request('PUT', `/api/projects/${encodeURIComponent(projectId)}/script-mark`, {
+      body: { ...payload, actor },
+      actor,
+    }),
+  clearScriptMark: (projectId, actor) =>
+    request('DELETE', `/api/projects/${encodeURIComponent(projectId)}/script-mark?actor=${encodeURIComponent(actor || 'D')}`, {
+      actor,
+    }),
   migrateLegacy: (legacyState, actor) =>
     request('POST', '/api/migrate', { body: { legacyState, actor }, actor }),
 };

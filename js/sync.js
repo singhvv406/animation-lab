@@ -19,6 +19,7 @@ import {
 import { makeClientId } from './utils.js';
 
 let pollTimer = null;
+let liveScriptTimer = null;
 let flushing = false;
 let inFlightRequests = 0;
 const wipTimers = new Map();
@@ -407,6 +408,7 @@ export function flushAllDirtyWips({ keepalive = false } = {}) {
 
 export function startSyncLoop() {
   if (pollTimer) clearInterval(pollTimer);
+  if (liveScriptTimer) clearInterval(liveScriptTimer);
   pullState(true);
 
   pollTimer = setInterval(() => {
@@ -414,6 +416,27 @@ export function startSyncLoop() {
       pullState(false);
     }
   }, POLL_INTERVAL_MS);
+
+  // Live 5s refresh while Script Reader is open so teammates see storyboard marks move live
+  liveScriptTimer = setInterval(() => {
+    if (
+      !document.hidden &&
+      navigator.onLine &&
+      store.scriptModal?.mode === 'reader' &&
+      store.scriptModal.projectId &&
+      !isTypingInTextInput()
+    ) {
+      api
+        .getProjectScripts(store.scriptModal.projectId)
+        .then((bundle) => {
+          applyProjectScriptsBundle(store.scriptModal.projectId, bundle);
+          emit('modal');
+        })
+        .catch(() => {
+          // ignore transient poll errors
+        });
+    }
+  }, 5_000);
 
   window.addEventListener('online', () => {
     pushToast('Connection restored — syncing shared data.', 'info');
