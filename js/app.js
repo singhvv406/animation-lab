@@ -372,17 +372,57 @@ function renderModals() {
       renderScriptStatusBar();
       return;
     }
+    const prevSheet = $('#script-reader-sheet');
+    const isSameProject = lastReaderProjectId === store.scriptModal.projectId;
+    const isSameDraft = isSameProject && lastReaderDraftId === (store.scriptModal.selectedDraftId || '');
+    const isSameFormat = isSameProject && lastReaderFormat === (store.scriptModal.readerFormat || 'formatted');
+    const isSameSize = isSameProject && lastReaderSize === (store.scriptModal.readerSize || 'm');
+    let savedScrollTop = null;
+    let savedScrollRatio = null;
+    if (prevSheet && store.scriptModal.mode === 'reader' && isSameProject) {
+      const maxS = Math.max(1, prevSheet.scrollHeight - (prevSheet.clientHeight || 400));
+      savedScrollTop = prevSheet.scrollTop;
+      savedScrollRatio = Math.max(0, Math.min(1, prevSheet.scrollTop / maxS));
+    }
+
     root.innerHTML = renderScriptModal();
     if (store.scriptModal.mode === 'reader') {
-      bindReaderStoryboardingScroll();
+      const newSheet = $('#script-reader-sheet');
       const bundle = getProjectScriptBundle(store.scriptModal.projectId);
-      if (bundle.highlight) {
+      lastReaderProjectId = store.scriptModal.projectId;
+      lastReaderDraftId = store.scriptModal.selectedDraftId || '';
+      lastReaderFormat = store.scriptModal.readerFormat || 'formatted';
+      lastReaderSize = store.scriptModal.readerSize || 'm';
+
+      if (newSheet && savedScrollTop !== null && isSameDraft) {
+        const restorePos = () => {
+          if (isSameFormat && isSameSize) {
+            newSheet.scrollTop = savedScrollTop;
+          } else {
+            const maxS = Math.max(0, newSheet.scrollHeight - (newSheet.clientHeight || 400));
+            newSheet.scrollTop = Math.round(savedScrollRatio * maxS);
+          }
+          if (store.scriptModal?.storyboarding) {
+            captureHighlightFromSheet(newSheet);
+          } else if (bundle.highlight) {
+            applyStoryboardHighlightToSheet(bundle.highlight, { autoScroll: false });
+          }
+        };
+        restorePos();
+        requestAnimationFrame(restorePos);
+      } else if (bundle.highlight) {
         requestAnimationFrame(() =>
           applyStoryboardHighlightToSheet(bundle.highlight, {
             autoScroll: store.scriptModal?.sbFollow !== false && !store.scriptModal?.storyboarding,
           })
         );
       }
+      bindReaderStoryboardingScroll();
+    } else {
+      lastReaderProjectId = null;
+      lastReaderDraftId = '';
+      lastReaderFormat = '';
+      lastReaderSize = '';
     }
     return;
   }
@@ -391,6 +431,11 @@ function renderModals() {
 }
 
 let sbSaveTimer = null;
+let sbSaveSeq = 0;
+let lastReaderProjectId = null;
+let lastReaderDraftId = '';
+let lastReaderFormat = '';
+let lastReaderSize = '';
 
 function captureHighlightFromSheet(sheet) {
   const totalH = Math.max(1, sheet.scrollHeight);
@@ -444,6 +489,14 @@ function renderStoryboardBarDom(modal, hl) {
   bar.classList.toggle('is-live', Boolean(hl.active));
   const followOn = modal.sbFollow !== false;
   const rel = hl.updatedAt ? fmtRelativeTime(hl.updatedAt, Date.now()) : '';
+  const bundle = getProjectScriptBundle(modal.projectId);
+  const diffDraft =
+    hl.draftId &&
+    modal.selectedDraftId &&
+    hl.draftId !== modal.selectedDraftId &&
+    (hl.draftId === 'wip' || bundle.drafts.some((d) => d.id === hl.draftId));
+  const diffDraftObj = diffDraft && hl.draftId !== 'wip' ? bundle.drafts.find((d) => d.id === hl.draftId) : null;
+  const diffDraftLabel = hl.draftId === 'wip' ? 'Working edits' : diffDraftObj ? `Draft ${diffDraftObj.version}` : '';
   bar.innerHTML = `
     <div class="scr-sb-info">
       <span class="scr-sb-pill">${hl.active ? `🎬 ${esc(hl.updatedBy)} IS STORYBOARDING` : `📌 LAST MARK · ${esc(hl.updatedBy)}`}</span>
@@ -451,6 +504,11 @@ function renderStoryboardBarDom(modal, hl) {
       ${rel ? `<span class="muted tabular">· ${esc(rel)}</span>` : ''}
     </div>
     <div class="scr-sb-actions">
+      ${
+        diffDraft
+          ? `<button type="button" class="btn-go-sm" data-action="switch-sb-draft" data-draft-id="${esc(hl.draftId)}">Switch to ${esc(diffDraftLabel)}</button>`
+          : ''
+      }
       ${
         hl.active
           ? `<button type="button" class="${followOn ? 'btn-go-sm' : 'btn-ghost-sm'}" data-action="toggle-sb-follow">${followOn ? 'Following Live' : 'Follow Live: Off'}</button>`
@@ -488,26 +546,32 @@ function applyStoryboardHighlightToSheet(hl, { autoScroll = false } = {}) {
 
 function saveStoryboardHighlightNow(modal, activeFlag, { keepalive = false } = {}) {
   const sheet = $('#script-reader-sheet');
-  if (!modal || !sheet) return;
+  if (!modal || !sheet || sheet.clientHeight === 0) return;
+  const seq = ++sbSaveSeq;
+  const projectId = modal.projectId;
   const captured = captureHighlightFromSheet(sheet);
   const payload = {
     draftId: modal.selectedDraftId || null,
     ...captured,
     active: Boolean(activeFlag),
   };
-  const bundle = getProjectScriptBundle(modal.projectId);
-  applyProjectScriptsBundle(modal.projectId, {
+  const bundle = getProjectScriptBundle(projectId);
+  applyProjectScriptsBundle(projectId, {
     ...bundle,
     highlight: {
-      projectId: modal.projectId,
+      projectId,
       ...payload,
       updatedBy: store.actor || 'D',
       updatedAt: new Date().toISOString(),
     },
   });
   api
-    .saveStoryboardHighlight(modal.projectId, payload, store.actor || 'D', { keepalive })
-    .then((res) => applyProjectScriptsBundle(modal.projectId, res))
+    .saveStoryboardHighlight(projectId, payload, store.actor || 'D', { keepalive })
+    .then((res) => {
+      if (seq === sbSaveSeq) {
+        applyProjectScriptsBundle(projectId, res);
+      }
+    })
     .catch(() => {
       // ignore transient errors while scrolling
     });
@@ -575,7 +639,14 @@ function renderReaderSearchResultsOnly() {
       ? renderRawScriptHtml(text, { query, escFn: esc })
       : renderFormattedScriptHtml(parseScriptBlocks(text), { query, escFn: esc });
   const sheet = $('#script-reader-sheet');
-  if (sheet) sheet.innerHTML = rendered.html;
+  if (sheet) {
+    sheet.innerHTML = rendered.html;
+    if (modal.storyboarding) {
+      captureHighlightFromSheet(sheet);
+    } else if (bundle.highlight) {
+      applyStoryboardHighlightToSheet(bundle.highlight, { autoScroll: false });
+    }
+  }
   const countEl = $('#script-search-count');
   if (countEl) {
     countEl.textContent = query.trim() ? `${rendered.matchCount} match${rendered.matchCount === 1 ? '' : 'es'}` : '';
@@ -602,6 +673,11 @@ function openScriptStudioModal(projectId, tab = 'write') {
   if (isViewer()) {
     pushToast('Switch out of Viewer mode to write or upload scripts.', 'warn');
     return;
+  }
+  if (store.scriptModal?.mode === 'reader' && store.scriptModal.storyboarding) {
+    clearTimeout(sbSaveTimer);
+    saveStoryboardHighlightNow(store.scriptModal, false, { keepalive: true });
+    store.scriptModal.storyboarding = false;
   }
   const bundle = getProjectScriptBundle(projectId);
   const localWip = getLocalWip(projectId);
@@ -1304,14 +1380,32 @@ function handleClick(event) {
       const modal = store.scriptModal;
       if (!modal || modal.mode !== 'reader') break;
       const next = !modal.storyboarding;
+      const prevSheet = $('#script-reader-sheet');
+      const existingHl = getProjectScriptBundle(modal.projectId).highlight;
       modal.storyboarding = next;
       if (next) {
+        // If user hasn't scrolled yet and there is a saved highlight, resume from it!
+        if (prevSheet && prevSheet.scrollTop === 0 && existingHl) {
+          const maxS = Math.max(0, prevSheet.scrollHeight - (prevSheet.clientHeight || 400));
+          prevSheet.scrollTop = Math.round(existingHl.scrollRatio * maxS);
+        }
         renderModals();
-        saveStoryboardHighlightNow(modal, true);
+        requestAnimationFrame(() => saveStoryboardHighlightNow(modal, true));
       } else {
         clearTimeout(sbSaveTimer);
         saveStoryboardHighlightNow(modal, false, { keepalive: true });
         renderModals();
+      }
+      break;
+    }
+
+    case 'switch-sb-draft': {
+      if (!store.scriptModal || !btn.dataset.draftId) break;
+      store.scriptModal.selectedDraftId = btn.dataset.draftId;
+      renderModals();
+      const bundle = getProjectScriptBundle(store.scriptModal.projectId);
+      if (bundle.highlight) {
+        requestAnimationFrame(() => applyStoryboardHighlightToSheet(bundle.highlight, { autoScroll: true }));
       }
       break;
     }
@@ -1337,6 +1431,8 @@ function handleClick(event) {
 
     case 'clear-sb-highlight': {
       if (isViewer() || !store.scriptModal) break;
+      clearTimeout(sbSaveTimer);
+      const seq = ++sbSaveSeq;
       const projectId = store.scriptModal.projectId;
       const bundle = getProjectScriptBundle(projectId);
       applyProjectScriptsBundle(projectId, { ...bundle, highlight: null });
@@ -1344,7 +1440,14 @@ function handleClick(event) {
         el.classList.remove('is-sb-highlighted');
       }
       renderStoryboardBarDom(store.scriptModal, null);
-      api.clearStoryboardHighlight(projectId, store.actor || 'D').catch(() => {});
+      api
+        .clearStoryboardHighlight(projectId, store.actor || 'D')
+        .then((res) => {
+          if (seq === sbSaveSeq) {
+            applyProjectScriptsBundle(projectId, res);
+          }
+        })
+        .catch(() => pushToast('Could not clear highlight on server.', 'warn'));
       break;
     }
 
@@ -1686,6 +1789,13 @@ function boot() {
   initPWA();
   render('all');
   startSyncLoop();
+
+  window.addEventListener('beforeunload', () => {
+    if (store.scriptModal?.mode === 'reader' && store.scriptModal.storyboarding) {
+      clearTimeout(sbSaveTimer);
+      saveStoryboardHighlightNow(store.scriptModal, false, { keepalive: true });
+    }
+  });
 
   // One-click deep-link: ?script=<projectId> opens the Script Reader directly
   try {

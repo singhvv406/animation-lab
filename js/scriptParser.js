@@ -363,7 +363,7 @@ export function renderRawScriptHtml(rawText, { query = '', escFn = defaultEscape
       totalCount += res.count;
       return `<span class="scr-raw-line scr-sb-item">${res.html || '&nbsp;'}</span>`;
     })
-    .join('\n');
+    .join('');
   return {
     html: `<pre class="scr-raw-pre">${lineHtml}</pre>`,
     matchCount: totalCount,

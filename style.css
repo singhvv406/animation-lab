@@ -2608,7 +2608,7 @@ select:hover {
   gap: 10px;
   flex-wrap: wrap;
   padding: 8px 16px;
-  border-bottom: 1px solid var(--border);
+  border-bottom: 1px solid var(--line);
   background: rgba(255, 255, 255, 0.02);
   font-size: 0.83rem;
 }
@@ -2649,7 +2649,7 @@ select:hover {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-  color: var(--text);
+  color: var(--tx-bright);
 }
 
 .scr-sb-actions {
@@ -2691,15 +2691,16 @@ select:hover {
   margin-left: -11px;
 }
 
-.scr-sb-item.is-sb-highlighted {
-  background: rgba(245, 158, 11, 0.14);
-  border-left: 3px solid #f59e0b;
-  border-radius: 4px;
-}
-
-.scr-sb-item:not(.scr-raw-line).is-sb-highlighted {
+.scr-sb-item:not(.scr-raw-line) {
+  border-left: 3px solid transparent;
   padding-left: 10px;
   margin-left: -13px;
+}
+
+.scr-sb-item.is-sb-highlighted {
+  background: rgba(245, 158, 11, 0.14);
+  border-left-color: #f59e0b;
+  border-radius: 4px;
 }
 
 .btn-go-sm.is-sb-live {

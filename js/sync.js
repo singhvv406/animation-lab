@@ -431,20 +431,29 @@ export function startSyncLoop() {
     }
     const projectId = store.scriptModal.projectId;
     const prev = getProjectScriptBundle(projectId);
-    const prevHlAt = prev.highlight?.updatedAt || null;
+    const prevHl = prev.highlight || null;
+    const prevSig = prevHl
+      ? `${prevHl.updatedAt}|${prevHl.active ? 1 : 0}|${prevHl.scrollRatio}|${prevHl.startPct}|${prevHl.endPct}|${prevHl.draftId || ''}`
+      : '';
     const prevDrafts = prev.drafts?.length || 0;
     const prevNotes = prev.notes?.length || 0;
 
     api
       .getProjectScripts(projectId)
       .then((bundle) => {
-        const nextHlAt = bundle.highlight?.updatedAt || null;
+        if (store.scriptModal?.mode !== 'reader' || store.scriptModal.projectId !== projectId || store.scriptModal.storyboarding) {
+          return;
+        }
+        const nextHl = bundle.highlight || null;
+        const nextSig = nextHl
+          ? `${nextHl.updatedAt}|${nextHl.active ? 1 : 0}|${nextHl.scrollRatio}|${nextHl.startPct}|${nextHl.endPct}|${nextHl.draftId || ''}`
+          : '';
         const nextDrafts = bundle.drafts?.length || 0;
         const nextNotes = bundle.notes?.length || 0;
         if (nextDrafts !== prevDrafts || nextNotes !== prevNotes) {
           applyProjectScriptsBundle(projectId, bundle);
           emit('modal');
-        } else if (nextHlAt !== prevHlAt) {
+        } else if (nextSig !== prevSig) {
           applyProjectScriptsBundle(projectId, bundle);
           emit('storyboard-highlight');
         }
