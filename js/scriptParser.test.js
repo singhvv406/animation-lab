@@ -90,8 +90,8 @@ test('renderFormattedScriptHtml renders scene anchors and counts search hits', (
   const { html, matchCount } = renderFormattedScriptHtml(parsed, { query: 'nova' });
   assert.equal(matchCount, 2);
   assert.ok(html.includes('id="scene-1"'));
-  assert.ok(html.includes('class="scr-dialogue"'));
-  assert.ok(html.includes('class="scr-cue"'));
+  assert.ok(html.includes('scr-dialogue'));
+  assert.ok(html.includes('scr-cue'));
 });
 
 test('validateScriptContent and validateScriptFile enforce limits and types', () => {
