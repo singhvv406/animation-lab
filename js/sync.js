@@ -19,6 +19,7 @@ import {
 import { makeClientId } from './utils.js';
 
 let pollTimer = null;
+let liveHighlightTimer = null;
 let flushing = false;
 let inFlightRequests = 0;
 const wipTimers = new Map();
@@ -407,6 +408,7 @@ export function flushAllDirtyWips({ keepalive = false } = {}) {
 
 export function startSyncLoop() {
   if (pollTimer) clearInterval(pollTimer);
+  if (liveHighlightTimer) clearInterval(liveHighlightTimer);
   pullState(true);
 
   pollTimer = setInterval(() => {
@@ -414,6 +416,43 @@ export function startSyncLoop() {
       pullState(false);
     }
   }, POLL_INTERVAL_MS);
+
+  // Diffed 4s poll while Script Reader is open: updates highlight without re-rendering modal
+  liveHighlightTimer = setInterval(() => {
+    if (
+      document.hidden ||
+      !navigator.onLine ||
+      store.scriptModal?.mode !== 'reader' ||
+      !store.scriptModal.projectId ||
+      store.scriptModal.storyboarding ||
+      isTypingInTextInput()
+    ) {
+      return;
+    }
+    const projectId = store.scriptModal.projectId;
+    const prev = getProjectScriptBundle(projectId);
+    const prevHlAt = prev.highlight?.updatedAt || null;
+    const prevDrafts = prev.drafts?.length || 0;
+    const prevNotes = prev.notes?.length || 0;
+
+    api
+      .getProjectScripts(projectId)
+      .then((bundle) => {
+        const nextHlAt = bundle.highlight?.updatedAt || null;
+        const nextDrafts = bundle.drafts?.length || 0;
+        const nextNotes = bundle.notes?.length || 0;
+        if (nextDrafts !== prevDrafts || nextNotes !== prevNotes) {
+          applyProjectScriptsBundle(projectId, bundle);
+          emit('modal');
+        } else if (nextHlAt !== prevHlAt) {
+          applyProjectScriptsBundle(projectId, bundle);
+          emit('storyboard-highlight');
+        }
+      })
+      .catch(() => {
+        // ignore transient poll errors
+      });
+  }, 4_000);
 
   window.addEventListener('online', () => {
     pushToast('Connection restored — syncing shared data.', 'info');

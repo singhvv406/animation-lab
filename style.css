@@ -2600,6 +2600,113 @@ select:hover {
   }
 }
 
+/* Live Storyboarding Scroll-Highlight */
+.scr-sb-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 8px 16px;
+  border-bottom: 1px solid var(--border);
+  background: rgba(255, 255, 255, 0.02);
+  font-size: 0.83rem;
+}
+
+.scr-sb-bar[hidden] {
+  display: none;
+}
+
+.scr-sb-bar.is-live {
+  background: linear-gradient(90deg, rgba(245, 158, 11, 0.14), rgba(34, 211, 238, 0.06));
+  border-bottom-color: rgba(245, 158, 11, 0.35);
+}
+
+.scr-sb-info {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.scr-sb-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 0.72rem;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  background: rgba(245, 158, 11, 0.22);
+  color: #fbbf24;
+  border: 1px solid rgba(245, 158, 11, 0.45);
+}
+
+.scr-sb-excerpt {
+  max-width: 320px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--text);
+}
+
+.scr-sb-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.scr-sheet-wrap {
+  position: relative;
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.scr-sheet-wrap .scr-sheet {
+  flex: 1 1 auto;
+}
+
+.scr-sb-lens {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 18%;
+  height: 38%;
+  pointer-events: none;
+  border-top: 1px dashed rgba(245, 158, 11, 0.55);
+  border-bottom: 1px dashed rgba(245, 158, 11, 0.55);
+  background: rgba(245, 158, 11, 0.04);
+  z-index: 2;
+}
+
+.scr-raw-line {
+  display: block;
+  border-left: 3px solid transparent;
+  padding-left: 8px;
+  margin-left: -11px;
+}
+
+.scr-sb-item.is-sb-highlighted {
+  background: rgba(245, 158, 11, 0.14);
+  border-left: 3px solid #f59e0b;
+  border-radius: 4px;
+}
+
+.scr-sb-item:not(.scr-raw-line).is-sb-highlighted {
+  padding-left: 10px;
+  margin-left: -13px;
+}
+
+.btn-go-sm.is-sb-live {
+  background: #f59e0b;
+  color: #111827;
+}
+
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,

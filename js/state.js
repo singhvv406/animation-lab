@@ -472,7 +472,7 @@ export function refreshLegacyDetector() {
 // =========================================================================
 
 export function getProjectScriptBundle(projectId) {
-  return store.scriptBundles[projectId] || { projectId, wip: null, drafts: [], notes: [] };
+  return store.scriptBundles[projectId] || { projectId, wip: null, drafts: [], notes: [], highlight: null };
 }
 
 export function getLocalWip(projectId) {
@@ -554,6 +554,7 @@ export function applyProjectScriptsBundle(projectId, bundle) {
     wip: bundle.wip || null,
     drafts: Array.isArray(bundle.drafts) ? bundle.drafts : [],
     notes: Array.isArray(bundle.notes) ? bundle.notes : [],
+    highlight: bundle.highlight || null,
     fetchedAt: new Date().toISOString(),
   };
   persistScriptBundles();

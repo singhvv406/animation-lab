@@ -554,6 +554,11 @@ function renderScriptReaderModal(project, sector, modal) {
                 : ''
             }
             ${
+              activeItem && !readonly
+                ? `<button type="button" class="${modal.storyboarding ? 'btn-go-sm is-sb-live' : 'btn-ghost-sm'}" data-action="toggle-storyboarding" id="btn-toggle-storyboarding">${modal.storyboarding ? '⏹ Stop Storyboarding' : '🎬 Start Storyboarding'}</button>`
+                : ''
+            }
+            ${
               readonly
                 ? ''
                 : `<button type="button" class="btn-go-sm" data-action="open-script-studio" data-project-id="${esc(project.id)}" data-tab="write">Write / New Draft</button>`
@@ -596,8 +601,12 @@ function renderScriptReaderModal(project, sector, modal) {
                       </div>
                       ${sceneIndexHtml}
                     </div>
-                    <div class="scr-sheet size-${esc(size)}" id="script-reader-sheet" tabindex="0">
-                      ${rendered.html}
+                    <div class="scr-sb-bar ${bundle.highlight?.active || modal.storyboarding ? 'is-live' : ''}" id="scr-sb-bar" ${!bundle.highlight && !modal.storyboarding ? 'hidden' : ''}></div>
+                    <div class="scr-sheet-wrap ${modal.storyboarding ? 'is-storyboarding' : ''}">
+                      ${modal.storyboarding ? '<div class="scr-sb-lens" aria-hidden="true"></div>' : ''}
+                      <div class="scr-sheet size-${esc(size)}" id="script-reader-sheet" tabindex="0">
+                        ${rendered.html}
+                      </div>
                     </div>`
             }
           </div>

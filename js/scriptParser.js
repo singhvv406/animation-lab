@@ -327,24 +327,24 @@ export function renderFormattedScriptHtml(parsed, { query = '', escFn = defaultE
     switch (b.type) {
       case 'scene':
         return `
-          <div class="scr-scene" id="${escFn(b.id)}" data-scene-num="${b.number}">
+          <div class="scr-scene scr-sb-item" id="${escFn(b.id)}" data-scene-num="${b.number}">
             <span class="scr-scene-num">SC ${String(b.number).padStart(2, '0')}</span>
             <h4 class="scr-scene-title">${hi(b.text)}</h4>
           </div>`;
       case 'cue':
-        return `<div class="scr-cue">${hi(b.text)}</div>`;
+        return `<div class="scr-cue scr-sb-item">${hi(b.text)}</div>`;
       case 'dialogue':
         return `
-          <div class="scr-dialogue">
+          <div class="scr-dialogue scr-sb-item">
             <div class="scr-speaker">${hi(b.speaker)}</div>
             ${b.parenthetical ? `<div class="scr-paren">${hi(b.parenthetical)}</div>` : ''}
             <div class="scr-speech">${b.lines.map((l) => `<p>${hi(l)}</p>`).join('')}</div>
           </div>`;
       case 'parenthetical':
-        return `<p class="scr-paren scr-paren-solo">${hi(b.text)}</p>`;
+        return `<p class="scr-paren scr-paren-solo scr-sb-item">${hi(b.text)}</p>`;
       case 'action':
       default:
-        return `<p class="scr-action">${b.lines.map((l) => hi(l)).join('<br>')}</p>`;
+        return `<p class="scr-action scr-sb-item">${b.lines.map((l) => hi(l)).join('<br>')}</p>`;
     }
   });
 
@@ -355,9 +355,17 @@ export function renderFormattedScriptHtml(parsed, { query = '', escFn = defaultE
 }
 
 export function renderRawScriptHtml(rawText, { query = '', escFn = defaultEscapeHtml } = {}) {
-  const res = highlightEscapedText(String(rawText ?? ''), query, escFn);
+  const lines = String(rawText ?? '').replace(/\r\n?/g, '\n').split('\n');
+  let totalCount = 0;
+  const lineHtml = lines
+    .map((line) => {
+      const res = highlightEscapedText(line, query, escFn);
+      totalCount += res.count;
+      return `<span class="scr-raw-line scr-sb-item">${res.html || '&nbsp;'}</span>`;
+    })
+    .join('\n');
   return {
-    html: `<pre class="scr-raw-pre">${res.html}</pre>`,
-    matchCount: res.count,
+    html: `<pre class="scr-raw-pre">${lineHtml}</pre>`,
+    matchCount: totalCount,
   };
 }

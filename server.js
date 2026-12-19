@@ -106,6 +106,7 @@ function createInitialStore() {
     scriptWip: {},
     scriptDrafts: [],
     scriptNotes: [],
+    storyboardHighlights: {},
     mutationIndex: {},
   };
 }
@@ -119,6 +120,8 @@ function loadStore() {
         parsed.scriptWip = parsed.scriptWip && typeof parsed.scriptWip === 'object' ? parsed.scriptWip : {};
         parsed.scriptDrafts = Array.isArray(parsed.scriptDrafts) ? parsed.scriptDrafts : [];
         parsed.scriptNotes = Array.isArray(parsed.scriptNotes) ? parsed.scriptNotes : [];
+        parsed.storyboardHighlights =
+          parsed.storyboardHighlights && typeof parsed.storyboardHighlights === 'object' ? parsed.storyboardHighlights : {};
         parsed.mutationIndex = parsed.mutationIndex || {};
         parsed.nextProjectNumber = parsed.nextProjectNumber || (parsed.projects.reduce((m, p) => Math.max(m, p.no || 0), 0) + 1);
         return parsed;
@@ -208,7 +211,8 @@ function getProjectScriptsBundle(projectId) {
   const notes = store.scriptNotes
     .filter((n) => n.projectId === projectId)
     .sort((a, b) => String(a.createdAt).localeCompare(String(b.createdAt)));
-  return { wip, drafts, notes };
+  const highlight = (store.storyboardHighlights && store.storyboardHighlights[projectId]) || null;
+  return { wip, drafts, notes, highlight };
 }
 
 function serializeState() {
@@ -425,6 +429,7 @@ async function handleApi(req, res, url) {
     if (idx === -1) return sendJson(res, 404, { error: 'Project not found.' });
     const [removed] = store.projects.splice(idx, 1);
     delete store.scriptWip[projectId];
+    if (store.storyboardHighlights) delete store.storyboardHighlights[projectId];
     store.scriptDrafts = store.scriptDrafts.filter((d) => d.projectId !== projectId);
     store.scriptNotes = store.scriptNotes.filter((n) => n.projectId !== projectId);
     logActivity({
@@ -889,6 +894,41 @@ async function handleApi(req, res, url) {
     delete store.scriptWip[projectId];
     saveStore(store);
     return sendJson(res, 200, { ok: true, wip: null, state: serializeState() });
+  }
+
+  // PUT / POST / DELETE /api/projects/:id/storyboard-highlight
+  const hlMatch = pathname.match(/^\/api\/projects\/([^/]+)\/storyboard-highlight$/);
+  if (hlMatch && (req.method === 'PUT' || req.method === 'POST')) {
+    const projectId = decodeURIComponent(hlMatch[1]);
+    const p = store.projects.find((x) => x.id === projectId);
+    if (!p) return sendJson(res, 404, { error: 'Project not found.' });
+    store.storyboardHighlights = store.storyboardHighlights || {};
+    const clamp01 = (v, fallback) => {
+      const n = Number(v);
+      return Number.isFinite(n) ? Math.max(0, Math.min(1, n)) : fallback;
+    };
+    const startPct = clamp01(body.startPct, 0);
+    const ts = nowIso();
+    store.storyboardHighlights[projectId] = {
+      projectId,
+      draftId: body.draftId ? String(body.draftId).trim().slice(0, 80) : null,
+      scrollRatio: clamp01(body.scrollRatio, 0),
+      startPct,
+      endPct: Math.max(startPct, clamp01(body.endPct, 0.25)),
+      excerpt: String(body.excerpt || '').trim().slice(0, 140),
+      active: Boolean(body.active),
+      updatedBy: actor,
+      updatedAt: ts,
+    };
+    saveStore(store);
+    return sendJson(res, 200, { ok: true, ...getProjectScriptsBundle(projectId), serverTime: ts });
+  }
+
+  if (hlMatch && req.method === 'DELETE') {
+    const projectId = decodeURIComponent(hlMatch[1]);
+    if (store.storyboardHighlights) delete store.storyboardHighlights[projectId];
+    saveStore(store);
+    return sendJson(res, 200, { ok: true, ...getProjectScriptsBundle(projectId), serverTime: nowIso() });
   }
 
   // POST /api/scripts/:draftId/notes

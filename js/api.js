@@ -111,6 +111,16 @@ export const api = {
     }),
   deleteScriptNote: (noteId, actor) =>
     request('DELETE', `/api/script-notes/${encodeURIComponent(noteId)}?actor=${encodeURIComponent(actor || 'D')}`, { actor }),
+  saveStoryboardHighlight: (projectId, payload, actor, { keepalive = false } = {}) =>
+    request('PUT', `/api/projects/${encodeURIComponent(projectId)}/storyboard-highlight`, {
+      body: { ...payload, actor },
+      actor,
+      keepalive,
+    }),
+  clearStoryboardHighlight: (projectId, actor) =>
+    request('DELETE', `/api/projects/${encodeURIComponent(projectId)}/storyboard-highlight?actor=${encodeURIComponent(actor || 'D')}`, {
+      actor,
+    }),
   migrateLegacy: (legacyState, actor) =>
     request('POST', '/api/migrate', { body: { legacyState, actor }, actor }),
 };

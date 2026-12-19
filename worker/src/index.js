@@ -165,7 +165,30 @@ async function getProjectScriptsBundle(db, projectId) {
     createdAt: n.created_at,
   }));
 
-  return { wip, drafts, notes };
+  let highlight = null;
+  try {
+    const hlRow = await db
+      .prepare('SELECT project_id, draft_id, scroll_ratio, start_pct, end_pct, excerpt, active, updated_by, updated_at FROM storyboard_highlights WHERE project_id = ?')
+      .bind(projectId)
+      .first();
+    if (hlRow) {
+      highlight = {
+        projectId: hlRow.project_id,
+        draftId: hlRow.draft_id || null,
+        scrollRatio: Number(hlRow.scroll_ratio) || 0,
+        startPct: Number(hlRow.start_pct) || 0,
+        endPct: Number(hlRow.end_pct) || 0.25,
+        excerpt: hlRow.excerpt || '',
+        active: Boolean(hlRow.active),
+        updatedBy: hlRow.updated_by || 'D',
+        updatedAt: hlRow.updated_at,
+      };
+    }
+  } catch {
+    // Migration 0004 not yet applied
+  }
+
+  return { wip, drafts, notes, highlight };
 }
 
 async function getFullState(db) {
@@ -502,7 +525,12 @@ export default {
         const projectId = decodeURIComponent(projMatch[1]);
         const project = await db.prepare('SELECT * FROM projects WHERE id = ?').bind(projectId).first();
         if (!project) return json({ error: 'Project not found.' }, 404, env, request);
-        // Clean up script tables first if migration 0002 is applied
+        // Clean up script tables first if migrations are applied
+        try {
+          await db.prepare('DELETE FROM storyboard_highlights WHERE project_id = ?').bind(projectId).run();
+        } catch {
+          // ignore if migration 0004 not yet applied
+        }
         try {
           await db.batch([
             db.prepare('DELETE FROM script_notes WHERE project_id = ?').bind(projectId),
@@ -1029,6 +1057,53 @@ export default {
         const projectId = decodeURIComponent(wipMatch[1]);
         await db.prepare('DELETE FROM script_wip WHERE project_id = ?').bind(projectId).run();
         return json({ ok: true, wip: null, state: await getFullState(db) }, 200, env, request);
+      }
+
+      // PUT / POST / DELETE /api/projects/:id/storyboard-highlight — Live storyboarding highlight
+      const hlMatch = pathname.match(/^\/api\/projects\/([^/]+)\/storyboard-highlight$/);
+      if (hlMatch && (request.method === 'PUT' || request.method === 'POST')) {
+        const projectId = decodeURIComponent(hlMatch[1]);
+        const project = await db.prepare('SELECT id FROM projects WHERE id = ?').bind(projectId).first();
+        if (!project) return json({ error: 'Project not found.' }, 404, env, request);
+
+        const clamp01 = (v, fallback) => {
+          const n = Number(v);
+          return Number.isFinite(n) ? Math.max(0, Math.min(1, n)) : fallback;
+        };
+        const scrollRatio = clamp01(body.scrollRatio, 0);
+        const startPct = clamp01(body.startPct, 0);
+        const endPct = Math.max(startPct, clamp01(body.endPct, 0.25));
+        const draftId = body.draftId ? String(body.draftId).trim().slice(0, 80) : null;
+        const excerpt = String(body.excerpt || '').trim().slice(0, 140);
+        const active = body.active ? 1 : 0;
+        const ts = nowIso();
+
+        await db
+          .prepare(
+            `INSERT INTO storyboard_highlights (project_id, draft_id, scroll_ratio, start_pct, end_pct, excerpt, active, updated_by, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+             ON CONFLICT(project_id) DO UPDATE SET
+               draft_id = excluded.draft_id,
+               scroll_ratio = excluded.scroll_ratio,
+               start_pct = excluded.start_pct,
+               end_pct = excluded.end_pct,
+               excerpt = excluded.excerpt,
+               active = excluded.active,
+               updated_by = excluded.updated_by,
+               updated_at = excluded.updated_at`
+          )
+          .bind(projectId, draftId, scrollRatio, startPct, endPct, excerpt, active, actor, ts)
+          .run();
+
+        const bundle = await getProjectScriptsBundle(db, projectId);
+        return json({ ok: true, ...bundle, serverTime: ts }, 200, env, request);
+      }
+
+      if (hlMatch && request.method === 'DELETE') {
+        const projectId = decodeURIComponent(hlMatch[1]);
+        await db.prepare('DELETE FROM storyboard_highlights WHERE project_id = ?').bind(projectId).run();
+        const bundle = await getProjectScriptsBundle(db, projectId);
+        return json({ ok: true, ...bundle, serverTime: nowIso() }, 200, env, request);
       }
 
       // POST /api/scripts/:draftId/notes — Add a peer review note on a specific script draft
